@@ -1,0 +1,8 @@
+# Julia package artifacts
+Manifest.toml
+
+# Script output
+results/
+
+# Old/reference code
+oldcode/

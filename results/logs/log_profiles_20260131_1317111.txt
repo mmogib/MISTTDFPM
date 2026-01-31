@@ -1,0 +1,50 @@
+Log file: D:\Dropbox\Research\Projects\IRC_MOIN\MISTDFPM\jcode\src\..\results\logs\log_profiles_20260131_1317111.txt
+Timestamp: 20260131_1317111
+
+Solver configurations: 10
+  MISTTDFPM-default: NamedTuple()
+  MSTTDFPM-default: (λ = 0.0,)
+  low-inertia: (λ = 0.3,)
+  high-inertia: (λ = 0.99,)
+  conservative-ls: (ρ = 0.3, σ = 0.2)
+  aggressive-ls: (ρ = 0.7, σ = 0.01)
+  narrow-spectral: (α_min = 0.5, α_max = 2.0)
+  wide-spectral: (α_min = 0.01, α_max = 100.0)
+  tuned-LHS42: (η = 2.18, ρ = 0.63, κ = 4.73, λ = 0.59, t̄ = 0.21)
+  tuned-no-inertia: (η = 2.18, ρ = 0.63, κ = 4.73, λ = 0.0, t̄ = 0.21)
+
+Problems per dimension:
+  n=10: 10 problems
+  n=100: 10 problems
+  n=1000: 8 problems
+  n=5000: 8 problems
+  n=10000: 8 problems
+
+======================================================================
+PERFORMANCE PROFILES
+======================================================================
+
+Results saved to: D:\Dropbox\Research\Projects\IRC_MOIN\MISTDFPM\jcode\scripts\..\results\profiles\profiles_raw.csv
+
+--- Summary per configuration ---
+  Config                   ConvRate    MeanIters   MeanFW
+  ------------------------------------------------------------
+  tuned-no-inertia         0.77        15.6        5.7
+  tuned-LHS42              0.61        15.8        5.8
+  low-inertia              0.52        17.8        6.9
+  aggressive-ls            0.59        21.0        5.8
+  narrow-spectral          0.52        21.9        5.9
+  wide-spectral            0.70        24.0        6.1
+  MISTTDFPM-default        0.59        24.3        5.8
+  high-inertia             0.61        24.6        5.8
+  MSTTDFPM-default         0.77        24.8        7.6
+  conservative-ls          0.66        27.4        5.6
+
+Performance matrix: 44 problems × 10 solvers
+Results saved to: D:\Dropbox\Research\Projects\IRC_MOIN\MISTDFPM\jcode\scripts\..\results\profiles\profiles_matrix.csv
+
+Generating performance profile plots...
+  Saved: profile_iterations.pdf
+  Saved: profile_fw_iterations.pdf
+
+All results saved to: D:\Dropbox\Research\Projects\IRC_MOIN\MISTDFPM\jcode\scripts\..\results\profiles

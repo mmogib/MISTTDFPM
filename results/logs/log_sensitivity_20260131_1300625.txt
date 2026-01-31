@@ -1,0 +1,163 @@
+Log file: D:\Dropbox\Research\Projects\IRC_MOIN\MISTDFPM\jcode\src\..\results\logs\log_sensitivity_20260131_1300625.txt
+Timestamp: 20260131_1300625
+
+Problems per dimension:
+  n=10: 8 problems — Exponential-Ball, Exponential-Box, SmoothSine-Box, NonsmoothSine-Triangle, ModifiedNonsmoothSine-Triangle, PolynomialI-Box, Logarithmic-Box, ARWHEAD-Ball
+  n=100: 8 problems — Exponential-Ball, Exponential-Box, SmoothSine-Box, NonsmoothSine-Triangle, ModifiedNonsmoothSine-Triangle, PolynomialI-Box, Logarithmic-Box, ARWHEAD-Ball
+
+======================================================================
+SENSITIVITY ANALYSIS
+======================================================================
+
+--- Sweeping lambda (λ) over 7 values ---
+
+--- Sweeping rho (ρ) over 5 values ---
+
+--- Sweeping sigma (σ) over 5 values ---
+
+--- Sweeping eta (η) over 6 values ---
+
+--- Sweeping alpha_min (α_min) over 5 values ---
+
+--- Sweeping alpha_max (α_max) over 5 values ---
+
+--- Sweeping kappa (κ) over 5 values ---
+
+--- Sweeping t_bar (t̄) over 5 values ---
+
+--- Sweeping theta_bar (θ̄) over 6 values ---
+
+--- Sweeping psi1 (ψ₁) over 5 values ---
+
+--- Sweeping psi2 (ψ₂) over 5 values ---
+Results saved to: D:\Dropbox\Research\Projects\IRC_MOIN\MISTDFPM\jcode\scripts\..\results\sensitivity\sensitivity_raw.csv
+
+======================================================================
+SUMMARY
+======================================================================
+Results saved to: D:\Dropbox\Research\Projects\IRC_MOIN\MISTDFPM\jcode\scripts\..\results\sensitivity\sensitivity_summary.csv
+
+  lambda:
+  Value       MeanIters   ConvRate    MeanFW
+  ------------------------------------------------
+  0           26.6        0.88        11.3
+  0.1         22.4        0.81        10.6
+  0.3         17.6        0.62        9.6
+  0.5         21.8        0.75        7.6
+  0.7         23.4        0.62        6.4
+  0.9         24.8        0.69        6.4
+  0.99        24.1        0.75        6.4
+
+  rho:
+  Value       MeanIters   ConvRate    MeanFW
+  ------------------------------------------------
+  0.1         32.4        0.75        6.1
+  0.3         27.0        0.75        6.3
+  0.5         24.8        0.69        6.4
+  0.7         20.4        0.62        6.4
+  0.9         17.3        0.69        6.7
+
+  sigma:
+  Value       MeanIters   ConvRate    MeanFW
+  ------------------------------------------------
+  0.01        24.8        0.69        6.4
+  0.05        24.8        0.69        6.4
+  0.1         24.8        0.69        6.4
+  0.2         24.8        0.75        6.4
+  0.5         26.3        0.75        6.3
+
+  eta:
+  Value       MeanIters   ConvRate    MeanFW
+  ------------------------------------------------
+  0.1         357.4       0.00        6.4
+  0.5         41.8        0.69        6.6
+  1           24.8        0.69        6.4
+  2           21.2        0.62        6.3
+  5           20.6        0.79        7.2
+  10          20.6        0.79        7.2
+
+  alpha_min:
+  Value       MeanIters   ConvRate    MeanFW
+  ------------------------------------------------
+  0.001       23.9        0.69        6.4
+  0.01        24.7        0.75        6.4
+  0.1         24.8        0.69        6.4
+  0.5         22.5        0.38        6.4
+  1           18.9        0.81        6.4
+
+  alpha_max:
+  Value       MeanIters   ConvRate    MeanFW
+  ------------------------------------------------
+  1           24.8        0.81        6.4
+  5           25.0        0.62        6.4
+  10          24.8        0.69        6.4
+  50          24.4        0.69        6.4
+  100         24.4        0.69        6.4
+
+  kappa:
+  Value       MeanIters   ConvRate    MeanFW
+  ------------------------------------------------
+  0.1         20.3        0.62        6.4
+  0.5         20.2        0.81        6.4
+  1           24.8        0.69        6.4
+  5           27.3        0.56        6.4
+  10          25.4        0.62        6.4
+
+  t_bar:
+  Value       MeanIters   ConvRate    MeanFW
+  ------------------------------------------------
+  0.1         20.6        0.75        6.4
+  0.25        22.0        0.81        6.4
+  0.5         24.8        0.69        6.4
+  0.75        25.4        0.50        6.4
+  0.99        26.6        0.75        6.4
+
+  theta_bar:
+  Value       MeanIters   ConvRate    MeanFW
+  ------------------------------------------------
+  0.05        24.8        0.69        6.4
+  0.1         24.8        0.69        6.4
+  0.2         24.8        0.69        6.4
+  0.3         24.8        0.69        6.4
+  0.4         24.8        0.69        6.4
+  0.49        24.8        0.69        6.4
+
+  psi1:
+  Value       MeanIters   ConvRate    MeanFW
+  ------------------------------------------------
+  0.1         24.8        0.69        6.4
+  0.5         24.8        0.69        6.4
+  1           24.8        0.69        6.4
+  2           24.8        0.69        6.4
+  5           24.8        0.69        6.4
+
+  psi2:
+  Value       MeanIters   ConvRate    MeanFW
+  ------------------------------------------------
+  0.1         24.8        0.69        6.4
+  0.5         24.8        0.69        6.4
+  1           24.8        0.69        6.4
+  2           24.6        0.69        6.4
+  5           24.6        0.69        6.4
+
+======================================================================
+PARAMETER IMPORTANCE (by iteration count range)
+======================================================================
+
+  Parameter      IterRange   ConvRateRange
+  ----------------------------------------
+  eta            336.8       0.79
+  rho            15.1        0.12
+  lambda         9.1         0.25
+  kappa          7.1         0.25
+  t_bar          6.0         0.31
+  alpha_min      5.9         0.44
+  sigma          1.6         0.06
+  alpha_max      0.6         0.19
+  psi2           0.2         0.00
+  theta_bar      0.0         0.00
+  psi1           0.0         0.00
+Results saved to: D:\Dropbox\Research\Projects\IRC_MOIN\MISTDFPM\jcode\scripts\..\results\sensitivity\sensitivity_importance.csv
+
+Generating plots...
+Plots saved to: D:\Dropbox\Research\Projects\IRC_MOIN\MISTDFPM\jcode\scripts\..\results\sensitivity

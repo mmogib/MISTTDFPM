@@ -1,0 +1,212 @@
+Log file: D:\Dropbox\Research\Projects\IRC_MOIN\MISTDFPM\jcode\scripts\..\results\logs\log_validate_algorithm_20260131_0944948.txt
+Timestamp: 20260131_0944948
+
+======================================================================
+PART 1: Component Verification
+======================================================================
+
+--- 1.1 inertial_step ---
+  PASS: 1.1a: lambda_k = 0.5 (tau binding)
+  PASS: 1.1a: w = [1.5, 0]
+  PASS: 1.1b: lambda_k = 0.9 (lambda binding)
+  PASS: 1.1b: w = [1.9, 0]
+  PASS: 1.1c: lambda_k = lambda when x_prev == x
+  PASS: 1.1c: w = x when x_prev == x
+  PASS: 1.1d: lambda_k = 0.3 in 3D
+  PASS: 1.1d: w = [2.3, 2, 3]
+
+--- 1.2 compute_direction (k=0) ---
+  PASS: 1.2: d_0 = -F(w_0)
+  PASS: 1.2: theta_k = 1.0 at k=0
+  PASS: 1.2: d_0 = -F(w_0) (5D)
+  PASS: 1.2: theta_k = 1.0 at k=0 (5D)
+
+--- 1.3 compute_direction (k>=1) ---
+  PASS: 1.3: theta_k matches formula
+  PASS: 1.3: d matches full formula
+  PASS: 1.3: gamma >= 1
+  PASS: 1.3: theta_k in [a_min, a_max]
+  PASS: 1.3: d matches formula (case 2)
+  PASS: 1.3: theta_k matches (case 2)
+
+--- 1.4 Sufficient descent + 1.5 Trust region (Lemma 3.2) ---
+  Problem: exponential_ball(10)
+  PASS: 1.4 exponential_ball(10): sufficient descent for 10 iterations
+  PASS: 1.5 exponential_ball(10): trust region for 10 iterations
+  Problem: smooth_sine_box(10)
+  PASS: 1.4 smooth_sine_box(10): sufficient descent for 10 iterations
+  PASS: 1.5 smooth_sine_box(10): trust region for 10 iterations
+
+--- 1.6 armijo_linesearch ---
+  PASS: 1.6 exponential_ball(5): alpha > 0
+  PASS: 1.6 exponential_ball(5): z = w + alpha*d
+  PASS: 1.6 exponential_ball(5): Armijo condition holds
+  PASS: 1.6 smooth_sine_box(5): alpha > 0
+  PASS: 1.6 smooth_sine_box(5): z = w + alpha*d
+  PASS: 1.6 smooth_sine_box(5): Armijo condition holds
+
+--- 1.7 compute_projection_step ---
+  PASS: 1.7a: zeta = 0.5
+  PASS: 1.7b: zeta = 0 (safeguard)
+  PASS: 1.7c: zeta = 1.0
+  PASS: 1.7d: zeta = -1.0 (negative)
+  PASS: 1.7e: zeta = 5.5/5.25 (3D)
+
+--- 1.8 P() feasibility ---
+  PASS: 1.8: Ball2 projection is in C
+  PASS: 1.8: Ball2 projection ||x|| <= 1
+  PASS: 1.8: Ball2 interior point stays
+  PASS: 1.8: Box projection is in C
+  PASS: 1.8: Box interior point stays
+  PASS: 1.8: Triangle projection is in C
+  PASS: 1.8: Triangle projection x >= 0
+  PASS: 1.8: Triangle projection sum(x) <= beta
+  PASS: 1.8: Triangle interior point stays
+
+
+======================================================================
+PART 2: Convergence Validation
+======================================================================
+
+--- 2.1 Known-solution convergence ---
+  n = 10
+  FAIL: 2.1 Exponential-Ball n=10: converged
+  FAIL: 2.1 Exponential-Ball n=10: ||F(x)|| < eps (did not converge)
+  FAIL: 2.1 Exponential-Ball n=10: ||x - x*|| < 1e-4 (did not converge)
+  PASS: 2.1 Exponential-Box n=10: converged
+  PASS: 2.1 Exponential-Box n=10: ||F(x)|| < eps
+  PASS: 2.1 Exponential-Box n=10: ||x - x*|| < 1e-4
+  PASS: 2.1 SmoothSine-Box n=10: converged
+  PASS: 2.1 SmoothSine-Box n=10: ||F(x)|| < eps
+  PASS: 2.1 SmoothSine-Box n=10: ||x - x*|| < 1e-4
+  PASS: 2.1 NonsmoothSine-Triangle n=10: converged
+  PASS: 2.1 NonsmoothSine-Triangle n=10: ||F(x)|| < eps
+  PASS: 2.1 NonsmoothSine-Triangle n=10: ||x - x*|| < 1e-4
+  n = 100
+  PASS: 2.1 Exponential-Ball n=100: converged
+  PASS: 2.1 Exponential-Ball n=100: ||F(x)|| < eps
+  PASS: 2.1 Exponential-Ball n=100: ||x - x*|| < 1e-4
+  FAIL: 2.1 Exponential-Box n=100: converged
+  FAIL: 2.1 Exponential-Box n=100: ||F(x)|| < eps (did not converge)
+  FAIL: 2.1 Exponential-Box n=100: ||x - x*|| < 1e-4 (did not converge)
+  PASS: 2.1 SmoothSine-Box n=100: converged
+  PASS: 2.1 SmoothSine-Box n=100: ||F(x)|| < eps
+  PASS: 2.1 SmoothSine-Box n=100: ||x - x*|| < 1e-4
+  PASS: 2.1 NonsmoothSine-Triangle n=100: converged
+  PASS: 2.1 NonsmoothSine-Triangle n=100: ||F(x)|| < eps
+  PASS: 2.1 NonsmoothSine-Triangle n=100: ||x - x*|| < 1e-4
+  n = 1000
+  PASS: 2.1 Exponential-Ball n=1000: converged
+  PASS: 2.1 Exponential-Ball n=1000: ||F(x)|| < eps
+  PASS: 2.1 Exponential-Ball n=1000: ||x - x*|| < 1e-4
+  PASS: 2.1 Exponential-Box n=1000: converged
+  PASS: 2.1 Exponential-Box n=1000: ||F(x)|| < eps
+  PASS: 2.1 Exponential-Box n=1000: ||x - x*|| < 1e-4
+  PASS: 2.1 SmoothSine-Box n=1000: converged
+  PASS: 2.1 SmoothSine-Box n=1000: ||F(x)|| < eps
+  PASS: 2.1 SmoothSine-Box n=1000: ||x - x*|| < 1e-4
+
+--- 2.2 Convergence history ---
+  PASS: 2.2 exponential_ball(50): produced iterations
+  PASS: 2.2 exponential_ball(50): final residual < 1% of initial
+  PASS: 2.2 exponential_ball(50): final residual < tolerance
+  PASS: 2.2 exponential_ball(50): <30% iterations with residual increase (got 29.4%)
+  PASS: 2.2 smooth_sine_box(50): produced iterations
+  PASS: 2.2 smooth_sine_box(50): final residual < 1% of initial
+  PASS: 2.2 smooth_sine_box(50): final residual < tolerance
+  PASS: 2.2 smooth_sine_box(50): <30% iterations with residual increase (got 28.0%)
+
+--- 2.3 Multi-dimensional scaling ---
+  n = 10
+  Problem                            Iters   Conv  ||F(x)||
+  ------------------------------------------------------------
+  Exponential-Ball                   19      No    1.11e-05
+  FAIL: 2.3 Exponential-Ball n=10: converged
+  Exponential-Box                    4       Yes   0.00e+00
+  PASS: 2.3 Exponential-Box n=10: converged
+  PASS: 2.3 Exponential-Box n=10: ||x - x*|| < 1e-4
+  SmoothSine-Box                     24      Yes   1.32e-07
+  PASS: 2.3 SmoothSine-Box n=10: converged
+  PASS: 2.3 SmoothSine-Box n=10: ||x - x*|| < 1e-4
+  NonsmoothSine-Triangle             6       Yes   0.00e+00
+  PASS: 2.3 NonsmoothSine-Triangle n=10: converged
+  PASS: 2.3 NonsmoothSine-Triangle n=10: ||x - x*|| < 1e-4
+  ModifiedNonsmoothSine-Triangle     18      Yes   8.88e-07
+  PolynomialI-Box                    25      Yes   3.27e-07
+  Logarithmic-Box                    31      Yes   5.53e-07
+  ModifiedTrigI-Box                  20      Yes   8.23e-07
+  ModifiedTridiagonal-Triangle       ERROR: AssertionError: Initial point x0 must be in C
+  ARWHEAD-Ball                       49      No    1.16e+01
+  INFO: ARWHEAD-Ball n=10 did not converge (no known solution)
+
+  n = 100
+  Problem                            Iters   Conv  ||F(x)||
+  ------------------------------------------------------------
+  Exponential-Ball                   18      Yes   5.94e-07
+  PASS: 2.3 Exponential-Ball n=100: converged
+  PASS: 2.3 Exponential-Ball n=100: ||x - x*|| < 1e-4
+  Exponential-Box                    27      No    1.46e-05
+  FAIL: 2.3 Exponential-Box n=100: converged
+  SmoothSine-Box                     38      Yes   7.98e-07
+  PASS: 2.3 SmoothSine-Box n=100: converged
+  PASS: 2.3 SmoothSine-Box n=100: ||x - x*|| < 1e-4
+  NonsmoothSine-Triangle             11      Yes   0.00e+00
+  PASS: 2.3 NonsmoothSine-Triangle n=100: converged
+  PASS: 2.3 NonsmoothSine-Triangle n=100: ||x - x*|| < 1e-4
+  ModifiedNonsmoothSine-Triangle     20      Yes   4.54e-07
+  PolynomialI-Box                    29      Yes   4.72e-07
+  Logarithmic-Box                    26      No    1.37e-06
+  INFO: Logarithmic-Box n=100 did not converge (no known solution)
+  ModifiedTrigI-Box                  22      Yes   8.20e-07
+  ModifiedTridiagonal-Triangle       ERROR: AssertionError: Initial point x0 must be in C
+  ARWHEAD-Ball                       49      No    4.23e+01
+  INFO: ARWHEAD-Ball n=100 did not converge (no known solution)
+
+  n = 1000
+  Problem                            Iters   Conv  ||F(x)||
+  ------------------------------------------------------------
+  Exponential-Ball                   17      Yes   8.65e-07
+  PASS: 2.3 Exponential-Ball n=1000: converged
+  PASS: 2.3 Exponential-Ball n=1000: ||x - x*|| < 1e-4
+  Exponential-Box                    26      Yes   5.34e-07
+  PASS: 2.3 Exponential-Box n=1000: converged
+  PASS: 2.3 Exponential-Box n=1000: ||x - x*|| < 1e-4
+  SmoothSine-Box                     25      Yes   1.09e-07
+  PASS: 2.3 SmoothSine-Box n=1000: converged
+  PASS: 2.3 SmoothSine-Box n=1000: ||x - x*|| < 1e-4
+  PolynomialI-Box                    23      Yes   7.39e-07
+  Logarithmic-Box                    30      Yes   1.02e-07
+  ModifiedTrigI-Box                  22      No    1.97e-06
+  INFO: ModifiedTrigI-Box n=1000 did not converge (no known solution)
+  ARWHEAD-Ball                       49      No    2.35e+02
+  INFO: ARWHEAD-Ball n=1000 did not converge (no known solution)
+
+
+======================================================================
+PART 3: Cross-Validation
+======================================================================
+
+--- 3.1 Distance monotonicity ---
+  PASS: 3.1 exponential_ball(10): produced iterations (got 20)
+  PASS: 3.1 exponential_ball(10): final dist < 10% of initial
+  FAIL: 3.1 exponential_ball(10): <30% iterations with dist increase (got 42.1%)
+  PASS: 3.1 exponential_ball(10): second half max dist < first half max dist
+  PASS: 3.1 smooth_sine_box(10): produced iterations (got 25)
+  PASS: 3.1 smooth_sine_box(10): final dist < 10% of initial
+  FAIL: 3.1 smooth_sine_box(10): <30% iterations with dist increase (got 33.3%)
+  PASS: 3.1 smooth_sine_box(10): second half max dist < first half max dist
+
+--- 3.2 Exact projection comparison ---
+  FAIL: 3.2 exponential_ball(10): inexact converged
+  FAIL: 3.2 exponential_ball(10): near-exact converged
+  PASS: 3.2 smooth_sine_box(10): inexact converged
+  PASS: 3.2 smooth_sine_box(10): near-exact converged
+  PASS: 3.2 smooth_sine_box(10): ||x_inexact - x_exact|| = 0.0 < 1e-3
+  PASS: 3.2 smooth_sine_box(10): inexact near x*
+  PASS: 3.2 smooth_sine_box(10): near-exact near x*
+
+
+======================================================================
+VALIDATION SUMMARY: 106/118 passed, 12/118 failed
+SOME TESTS FAILED
+======================================================================
