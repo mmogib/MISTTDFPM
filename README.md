@@ -20,16 +20,14 @@ include("src/includes.jl")
 F(x) = exp.(x) .- 1.0
 C = Ball2(zeros(5), 1.0)
 
-# Create solver and solve
-solver = MISTTDFPM(F, C)
+# Our algorithm
+solver = MISTTDFPM(F, C; preset=:tuned_lhs42)
 x, k, converged = solve(solver; maxiter=1000)
 
-# Use a preset
-solver = MISTTDFPM(F, C; preset=:tuned_lhs42)
-x, k, converged = solve(solver)
-
-# Non-inertial variant
-solver = MSTTDFPM(F, C)
+# Reference algorithms (same interface)
+solver = IHZIPM(F, C)
+solver = STTDFPM(F, C)
+solver = ISTTDFPM(F, C)
 x, k, converged = solve(solver)
 
 # Use built-in test problems
@@ -222,12 +220,14 @@ triangle_set(n; lower=0.0, beta=n)  # {x : x >= lower, sum(x) <= beta}
 
 ### `SolverConfig`
 
-Named parameter configuration for benchmark runs.
+Named parameter configuration for benchmark runs. Supports any solver via
+the optional `constructor` argument (defaults to `MISTTDFPM`).
 
 ```julia
-SolverConfig("default", (;))
-SolverConfig("low-inertia", (; lambda=0.3))
-SolverConfig("tuned", (; eta=2.18, rho=0.63, kappa=4.73))
+SolverConfig("default", (;))                        # MISTTDFPM with defaults
+SolverConfig("tuned", (; preset=:tuned_lhs42))      # MISTTDFPM with preset
+SolverConfig("IHZIPM", (;), IHZIPM)                 # IHZIPM with paper defaults
+SolverConfig("STTDFPM", (;), STTDFPM)               # STTDFPM with paper defaults
 ```
 
 ### `run_benchmark(configs, problems_by_dim; maxiter=5000, show_progress=true)`
@@ -263,16 +263,19 @@ HPolyhedron-based (triangle) problems above the given dimension threshold.
 
 | Script | Purpose |
 |--------|---------|
-| `scripts/validate_algorithm.jl` | Comprehensive algorithm validation |
+| `scripts/smoke_test.jl` | Quick verification of all algorithms |
+| `scripts/validate_algorithm.jl` | Comprehensive MISTTDFPM validation |
 | `scripts/sensitivity_analysis.jl` | OAT parameter sensitivity sweeps |
-| `scripts/performance_profiles.jl` | Dolan-More performance profiles |
+| `scripts/performance_profiles.jl` | Dolan-More profiles (MISTTDFPM configs) |
 | `scripts/parameter_search.jl` | LHS-based parameter search |
+| `scripts/comparison_profiles.jl` | Dolan-More profiles (ours vs references) |
 | `scripts/test_projection.jl` | Test Frank-Wolfe inexact projection |
 
 Run from the `jcode/` directory:
 
 ```bash
-julia scripts/validate_algorithm.jl
+julia --project=. scripts/smoke_test.jl
+julia --project=. scripts/comparison_profiles.jl
 ```
 
 ## Algorithm
@@ -300,14 +303,19 @@ jcode/
 │   ├── conditionalGradient.jl         # Inexact projection (Frank-Wolfe)
 │   ├── direction.jl                   # Inertial step + spectral direction
 │   ├── linesearch.jl                  # Armijo-type line search
-│   ├── MISTTDFPM.jl                   # Main algorithm (struct, iterator, solve)
+│   ├── MISTTDFPM.jl                   # Our algorithm (struct, iterator, solve)
+│   ├── exact_projection.jl           # Exact projection (Ball2, Hyperrectangle, fallback)
+│   ├── IHZIPM.jl                      # Reference: improved HZ CG + inexact projection
+│   ├── ISTTDFPM.jl                    # Reference: STTDFPM + ISTTDFPM (exact projection)
 │   ├── problems.jl                    # Test problems (16 problems)
-│   └── benchmark.jl                   # Benchmarking utilities
+│   └── benchmark.jl                   # Multi-solver benchmarking utilities
 ├── scripts/
-│   ├── validate_algorithm.jl          # Algorithm validation
+│   ├── smoke_test.jl                  # Quick verification of all algorithms
+│   ├── validate_algorithm.jl          # MISTTDFPM validation
 │   ├── sensitivity_analysis.jl        # Parameter sensitivity sweeps
-│   ├── performance_profiles.jl        # Dolan-More profiles
+│   ├── performance_profiles.jl        # Dolan-More profiles (MISTTDFPM configs)
 │   ├── parameter_search.jl            # LHS parameter search
+│   ├── comparison_profiles.jl         # Dolan-More profiles (ours vs references)
 │   └── test_projection.jl             # Projection tests
 ├── results/                           # Output from scripts
 └── oldcode/                           # Reference implementations

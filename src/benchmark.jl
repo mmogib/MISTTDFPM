@@ -3,7 +3,8 @@
 #
 # Provides: SolverConfig, BenchmarkResult, run_single, run_benchmark,
 #           safe_all_problems, latin_hypercube, shifted_geometric_mean,
-#           save_results, validate_params
+#           save_results, print_config_summary, print_benchmark_summary,
+#           build_profile_matrices, validate_params
 #
 # NOTE: Dependencies loaded via deps.jl
 
@@ -12,22 +13,30 @@
 # =============================================================================
 
 """
-    SolverConfig(name, kwargs)
+    SolverConfig(name, kwargs, [constructor])
 
-Named parameter configuration for constructing MISTTDFPM solvers.
-`kwargs` is a NamedTuple of keyword arguments passed to the MISTTDFPM constructor.
+Named parameter configuration for constructing solvers.
+
+`kwargs` is a NamedTuple of keyword arguments passed to the constructor.
+`constructor` is a callable `(F, C; x0, kwargs...) -> solver`; defaults to `MISTTDFPM`.
 
 # Examples
 ```julia
-SolverConfig("default", (;))                     # all defaults
-SolverConfig("low-inertia", (; λ=0.3))           # override λ only
-SolverConfig("aggressive-ls", (; ρ=0.7, σ=0.01)) # override line search
+SolverConfig("default", (;))                           # MISTTDFPM with defaults
+SolverConfig("low-inertia", (; λ=0.3))                 # MISTTDFPM, override λ
+SolverConfig("IHZIPM", (;), IHZIPM)                    # IHZIPM with paper defaults
+SolverConfig("STTDFPM", (;), STTDFPM)                  # STTDFPM with paper defaults
+SolverConfig("ISTTDFPM", (; t̄=0.2), ISTTDFPM)          # ISTTDFPM, override t̄
 ```
 """
 struct SolverConfig
     name::String
     kwargs::NamedTuple
+    constructor::Any      # (F, C; x0, kwargs...) -> solver
 end
+
+# Backward-compatible: defaults to MISTTDFPM
+SolverConfig(name::String, kwargs::NamedTuple) = SolverConfig(name, kwargs, MISTTDFPM)
 
 """
     BenchmarkResult
@@ -42,6 +51,8 @@ struct BenchmarkResult
     converged::Bool
     final_residual::Float64
     fw_iterations::Int
+    cpu_time::Float64
+    f_evals::Int
     error::Bool
     error_msg::String
 end
@@ -68,16 +79,20 @@ function run_single(config::SolverConfig, prob::Problem; maxiter=5000, stag_wind
         C = get_C(prob)
         x0 = get_x0(prob)
 
-        solver = MISTTDFPM(F, C; x0=x0, config.kwargs...)
+        solver = config.constructor(F, C; x0=x0, config.kwargs...)
         reset(solver.it)
-        x, k, converged = solve(solver; maxiter=maxiter, stag_window=stag_window, stag_tol=stag_tol, div_factor=div_factor)
+        reset(solver.f_evals)
+        elapsed = @elapsed begin
+            x, k, converged = solve(solver; maxiter=maxiter, stag_window=stag_window, stag_tol=stag_tol, div_factor=div_factor)
+        end
 
         final_res = (x !== nothing) ? norm(F(x)) : NaN
         fw_iters = value(solver.it)
+        n_fevals = value(solver.f_evals)
 
-        return BenchmarkResult(config.name, pname, n, k, converged, final_res, fw_iters, false, "")
+        return BenchmarkResult(config.name, pname, n, k, converged, final_res, fw_iters, elapsed, n_fevals, false, "")
     catch e
-        return BenchmarkResult(config.name, pname, n, -1, false, NaN, 0, true, sprint(showerror, e))
+        return BenchmarkResult(config.name, pname, n, -1, false, NaN, 0, 0.0, 0, true, sprint(showerror, e))
     end
 end
 
@@ -127,7 +142,7 @@ function run_benchmark(configs, problems_by_dim; maxiter=5000, show_progress=tru
 
                 if show_progress
                     status = result.error ? "ERR" :
-                             result.converged ? "$(result.iterations)it ‖F‖=$(@sprintf("%.1e", result.final_residual))" :
+                             result.converged ? "$(result.iterations)it $(result.f_evals)fev ‖F‖=$(@sprintf("%.1e", result.final_residual))" :
                              "NC (‖F‖=$(@sprintf("%.1e", result.final_residual)))"
                     done = n_conv + n_fail + n_err
                     conv_pct = done > 0 ? @sprintf("%.0f%%", 100.0 * n_conv / done) : "—"
@@ -151,6 +166,8 @@ function run_benchmark(configs, problems_by_dim; maxiter=5000, show_progress=tru
         converged  = [r.converged for r in results],
         residual   = [r.final_residual for r in results],
         fw_iters   = [r.fw_iterations for r in results],
+        cpu_time   = [r.cpu_time for r in results],
+        f_evals    = [r.f_evals for r in results],
         error      = [r.error for r in results],
         error_msg  = [r.error_msg for r in results],
     )
@@ -247,6 +264,106 @@ function save_results(df::DataFrame, dir::String, basename::String)
     CSV.write(csv_path, df)
     println("Results saved to: $csv_path")
     return csv_path
+end
+
+# =============================================================================
+# Reporting and profile-matrix helpers
+# =============================================================================
+
+"""
+    print_config_summary(configs, problems_by_dim)
+
+Print solver configuration names/kwargs and problem counts per dimension.
+"""
+function print_config_summary(configs, problems_by_dim)
+    println("Solver configurations: $(length(configs))")
+    for c in configs
+        println("  $(c.name): $(c.kwargs)")
+    end
+    println()
+    println("Problems per dimension:")
+    for (n, probs) in problems_by_dim
+        println("  n=$n: $(length(probs)) problems")
+    end
+    println()
+end
+
+"""
+    print_benchmark_summary(df)
+
+Print a formatted summary table grouped by config: convergence rate,
+mean iterations, and mean FW iterations.
+"""
+function print_benchmark_summary(df)
+    println("\n--- Summary per configuration ---")
+    summary = combine(
+        groupby(filter(:error => !, df), :config),
+        :converged => mean => :conv_rate,
+        :iterations => (x -> mean(x[x.>=0])) => :mean_iters,
+        :fw_iters => (x -> mean(x[x.>=0])) => :mean_fw_iters,
+        :f_evals => (x -> mean(x[x.>=0])) => :mean_fevals,
+        :cpu_time => (x -> mean(x[x.>=0])) => :mean_cpu,
+    )
+    sort!(summary, :mean_iters)
+
+    println("  ", rpad("Config", 25), rpad("ConvRate", 10), rpad("MeanIters", 12),
+            rpad("MeanFW", 10), rpad("MeanFev", 12), "MeanCPU(s)")
+    println("  ", "-"^80)
+    for row in eachrow(summary)
+        println("  ",
+            rpad(row.config, 25),
+            rpad(@sprintf("%.2f", row.conv_rate), 10),
+            rpad(@sprintf("%.1f", row.mean_iters), 12),
+            rpad(@sprintf("%.1f", row.mean_fw_iters), 10),
+            rpad(@sprintf("%.1f", row.mean_fevals), 12),
+            @sprintf("%.4f", row.mean_cpu))
+    end
+end
+
+"""
+    build_profile_matrices(df, configs; maxiter=10000)
+
+Pivot the benchmark DataFrame into matrices (problems × solvers) for iterations,
+FW iterations, F-evaluations, and CPU time, with non-converged entries filled
+with `maxiter` (or `max_cpu` for CPU time).
+
+Returns `(T_iters, T_fw, T_feval, T_cpu, T_df, problem_ids, config_names)`.
+"""
+function build_profile_matrices(df, configs; maxiter=10000)
+    df = copy(df)
+    df.problem_id = df.problem .* "_n" .* string.(df.dimension)
+
+    problem_ids = unique(df.problem_id)
+    config_names = [c.name for c in configs]
+    n_problems = length(problem_ids)
+    n_configs = length(config_names)
+
+    println("\nPerformance matrix: $n_problems problems × $n_configs solvers")
+
+    T_iters = fill(Float64(maxiter), n_problems, n_configs)
+    T_fw    = fill(Float64(maxiter), n_problems, n_configs)
+    T_feval = fill(Float64(maxiter), n_problems, n_configs)
+    # For CPU time, use the max observed time among converged solves as penalty
+    max_cpu = maximum(df[df.converged .& .!df.error, :cpu_time]; init=1.0)
+    T_cpu   = fill(2.0 * max_cpu, n_problems, n_configs)
+
+    for (j, cname) in enumerate(config_names)
+        for (i, pid) in enumerate(problem_ids)
+            rows = filter(r -> r.config == cname && r.problem_id == pid, df)
+            if nrow(rows) == 1 && rows.converged[1] && !rows.error[1]
+                T_iters[i, j] = Float64(rows.iterations[1])
+                T_fw[i, j]    = Float64(rows.fw_iters[1])
+                T_feval[i, j] = Float64(rows.f_evals[1])
+                T_cpu[i, j]   = Float64(rows.cpu_time[1])
+            end
+        end
+    end
+
+    # Save T matrix as CSV
+    T_df = DataFrame(T_iters, Symbol.(config_names))
+    insertcols!(T_df, 1, :problem_id => problem_ids)
+
+    return (T_iters, T_fw, T_feval, T_cpu, T_df, problem_ids, config_names)
 end
 
 # =============================================================================

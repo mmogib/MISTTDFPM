@@ -47,16 +47,7 @@ const CONFIGS = [
 
 problems_by_dim = [(n, safe_all_problems(n)) for n in DIMENSIONS]
 
-println("Solver configurations: $(length(CONFIGS))")
-for c in CONFIGS
-    println("  $(c.name): $(c.kwargs)")
-end
-println()
-println("Problems per dimension:")
-for (n, probs) in problems_by_dim
-    println("  n=$n: $(length(probs)) problems")
-end
-println()
+print_config_summary(CONFIGS, problems_by_dim)
 
 # =============================================================================
 # Run benchmark
@@ -71,59 +62,13 @@ df = run_benchmark(CONFIGS, problems_by_dim; maxiter=MAXITER)
 save_results(df, RESULTS_DIR, "profiles_raw")
 
 # =============================================================================
-# Print summary table
+# Summary & performance profile matrix
 # =============================================================================
 
-println("\n--- Summary per configuration ---")
-summary = combine(
-    groupby(filter(:error => !, df), :config),
-    :converged => mean => :conv_rate,
-    :iterations => (x -> mean(x[x.>=0])) => :mean_iters,
-    :fw_iters => (x -> mean(x[x.>=0])) => :mean_fw_iters,
-)
-sort!(summary, :mean_iters)
+print_benchmark_summary(df)
 
-println("  ", rpad("Config", 25), rpad("ConvRate", 12), rpad("MeanIters", 12), "MeanFW")
-println("  ", "-"^60)
-for row in eachrow(summary)
-    println("  ",
-        rpad(row.config, 25),
-        rpad(@sprintf("%.2f", row.conv_rate), 12),
-        rpad(@sprintf("%.1f", row.mean_iters), 12),
-        @sprintf("%.1f", row.mean_fw_iters))
-end
-
-# =============================================================================
-# Build performance profile matrix
-# =============================================================================
-
-# Create unique problem identifiers
-df.problem_id = df.problem .* "_n" .* string.(df.dimension)
-
-problem_ids = unique(df.problem_id)
-config_names = [c.name for c in CONFIGS]
-n_problems = length(problem_ids)
-n_configs = length(config_names)
-
-println("\nPerformance matrix: $n_problems problems × $n_configs solvers")
-
-# T[i, j] = iterations for problem i, solver j
-T_iters = fill(Float64(MAXITER), n_problems, n_configs)
-T_fw = fill(Float64(MAXITER), n_problems, n_configs)
-
-for (j, cname) in enumerate(config_names)
-    for (i, pid) in enumerate(problem_ids)
-        rows = filter(r -> r.config == cname && r.problem_id == pid, df)
-        if nrow(rows) == 1 && rows.converged[1] && !rows.error[1]
-            T_iters[i, j] = Float64(rows.iterations[1])
-            T_fw[i, j] = Float64(rows.fw_iters[1])
-        end
-    end
-end
-
-# Save T matrix as CSV
-T_df = DataFrame(T_iters, Symbol.(config_names))
-insertcols!(T_df, 1, :problem_id => problem_ids)
+T_iters, T_fw, T_feval, T_cpu, T_df, problem_ids, config_names =
+    build_profile_matrices(df, CONFIGS; maxiter=MAXITER)
 save_results(T_df, RESULTS_DIR, "profiles_matrix")
 
 # =============================================================================
@@ -160,6 +105,34 @@ p_fw = performance_profile(
 )
 savefig(p_fw, joinpath(RESULTS_DIR, "profile_fw_iterations.pdf"))
 println("  Saved: profile_fw_iterations.pdf")
+
+# F-evaluations profile
+p_feval = performance_profile(
+    PlotsBackend(),
+    T_feval,
+    config_names;
+    title="Performance Profile (F-evaluations)",
+    xlabel="τ",
+    ylabel="P(r_{p,s} ≤ τ)",
+    logscale=true,
+    legend=:bottomright,
+)
+savefig(p_feval, joinpath(RESULTS_DIR, "profile_fevals.pdf"))
+println("  Saved: profile_fevals.pdf")
+
+# CPU time profile
+p_cpu = performance_profile(
+    PlotsBackend(),
+    T_cpu,
+    config_names;
+    title="Performance Profile (CPU Time)",
+    xlabel="τ",
+    ylabel="P(r_{p,s} ≤ τ)",
+    logscale=true,
+    legend=:bottomright,
+)
+savefig(p_cpu, joinpath(RESULTS_DIR, "profile_cpu_time.pdf"))
+println("  Saved: profile_cpu_time.pdf")
 
 println("\nAll results saved to: $RESULTS_DIR")
 

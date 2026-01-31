@@ -32,6 +32,7 @@ where C ⊂ ℝⁿ is a closed convex set and F: ℝⁿ → ℝⁿ is continuous
 - `θ̄`: Bound on inexact projection tolerance, must have θ̄ < 1/2
 - `θ`: Function θ(k) returning θ_k ∈ [0, θ̄)
 - `it`: Iteration counter for Frank-Wolfe projections
+- `f_evals`: Counter for F-evaluation calls
 """
 struct MISTTDFPM{TF,TC,TX}
     # Problem definition
@@ -64,8 +65,9 @@ struct MISTTDFPM{TF,TC,TX}
     θ̄::Float64              # Bound: θ_k ∈ [0, θ̄) with θ̄ < 1/2
     θ::Function             # θ(k) → θ_k
 
-    # Iteration counter (for FW projection)
-    it::Iterationcounter
+    # Iteration counters
+    it::Iterationcounter        # FW projection iterations
+    f_evals::Iterationcounter   # F-evaluation counter
 end
 
 """
@@ -168,7 +170,11 @@ function _MISTTDFPM_inner(F, C;
     x0_actual = x0 === nothing ? an_element(C) : x0
     @assert x0_actual ∈ C "Initial point x0 must be in C"
 
-    MISTTDFPM(F, C, x0_actual, ε, η, ρ, σ, ψ₁, ψ₂, λ, τ, α_min, α_max, κ, t̄, t_actual, θ̄, θ, Iterationcounter())
+    # Wrap F in a counting closure so every call is tracked automatically
+    f_counter = Iterationcounter()
+    F_counted = x -> (increment(f_counter); F(x))
+
+    MISTTDFPM(F_counted, C, x0_actual, ε, η, ρ, σ, ψ₁, ψ₂, λ, τ, α_min, α_max, κ, t̄, t_actual, θ̄, θ, Iterationcounter(), f_counter)
 end
 
 """
@@ -208,6 +214,7 @@ The actual computation starts on the next iteration.
 """
 function Base.iterate(m::MISTTDFPM)
     reset(m.it)
+    reset(m.f_evals)
 
     # Initialize x₋₁ = x₀ ∈ C
     x = copy(m.x0)

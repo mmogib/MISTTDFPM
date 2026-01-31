@@ -18,6 +18,13 @@ include("linesearch.jl")
 # 5. Main algorithm
 include("MISTTDFPM.jl")
 
+# 5b. Exact projection helper (for STTDFPM/ISTTDFPM)
+include("exact_projection.jl")
+
+# 5c. Reference algorithms
+include("IHZIPM.jl")
+include("ISTTDFPM.jl")
+
 # 6. Test problems
 include("problems.jl")
 
