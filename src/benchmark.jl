@@ -53,6 +53,9 @@ struct BenchmarkResult
     fw_iterations::Int
     cpu_time::Float64
     f_evals::Int
+    mean_ls_bt::Float64
+    max_ls_bt::Int
+    mean_step_size::Float64
     error::Bool
     error_msg::String
 end
@@ -71,7 +74,7 @@ Early termination is passed through to `solve()`:
 - Stagnation: residual hasn't improved by `stag_tol` over `stag_window` iterations.
 - Divergence: residual exceeds `div_factor` times the initial residual.
 """
-function run_single(config::SolverConfig, prob::Problem; maxiter=5000, stag_window=50, stag_tol=0.99, div_factor=1e6)
+function run_single(config::SolverConfig, prob::Problem; maxiter=5000, stag_window=50, stag_tol=0.99, div_factor=1e6, timeout=0.0)
     pname = get_name(prob)
     n = get_dimension(prob)
     try
@@ -83,16 +86,18 @@ function run_single(config::SolverConfig, prob::Problem; maxiter=5000, stag_wind
         reset(solver.it)
         reset(solver.f_evals)
         elapsed = @elapsed begin
-            x, k, converged = solve(solver; maxiter=maxiter, stag_window=stag_window, stag_tol=stag_tol, div_factor=div_factor)
+            x, k, converged = solve(solver; maxiter=maxiter, stag_window=stag_window, stag_tol=stag_tol, div_factor=div_factor, timeout=timeout)
         end
 
         final_res = (x !== nothing) ? norm(F(x)) : NaN
         fw_iters = value(solver.it)
         n_fevals = value(solver.f_evals)
+        ls_stats = ls_summary(solver.ls_tracker)
 
-        return BenchmarkResult(config.name, pname, n, k, converged, final_res, fw_iters, elapsed, n_fevals, false, "")
+        return BenchmarkResult(config.name, pname, n, k, converged, final_res, fw_iters, elapsed, n_fevals,
+                               ls_stats.mean_bt, ls_stats.max_bt, ls_stats.mean_step, false, "")
     catch e
-        return BenchmarkResult(config.name, pname, n, -1, false, NaN, 0, 0.0, 0, true, sprint(showerror, e))
+        return BenchmarkResult(config.name, pname, n, -1, false, NaN, 0, 0.0, 0, 0.0, 0, 0.0, true, sprint(showerror, e))
     end
 end
 
@@ -109,7 +114,7 @@ Run all configurations across all problems at all dimensions.
 
 Returns a DataFrame with one row per (config, problem, dimension) triple.
 """
-function run_benchmark(configs, problems_by_dim; maxiter=5000, show_progress=true)
+function run_benchmark(configs, problems_by_dim; maxiter=5000, show_progress=true, timeout=0.0)
     total = sum(length(configs) * length(probs) for (_, probs) in problems_by_dim)
     results = BenchmarkResult[]
     sizehint!(results, total)
@@ -128,7 +133,7 @@ function run_benchmark(configs, problems_by_dim; maxiter=5000, show_progress=tru
 
         for prob in probs
             for config in configs
-                result = run_single(config, prob; maxiter=maxiter)
+                result = run_single(config, prob; maxiter=maxiter, timeout=timeout)
                 push!(results, result)
                 dim_done += 1
 
@@ -168,6 +173,9 @@ function run_benchmark(configs, problems_by_dim; maxiter=5000, show_progress=tru
         fw_iters   = [r.fw_iterations for r in results],
         cpu_time   = [r.cpu_time for r in results],
         f_evals    = [r.f_evals for r in results],
+        mean_ls_bt = [r.mean_ls_bt for r in results],
+        max_ls_bt  = [r.max_ls_bt for r in results],
+        mean_step  = [r.mean_step_size for r in results],
         error      = [r.error for r in results],
         error_msg  = [r.error_msg for r in results],
     )
@@ -178,19 +186,14 @@ end
 # =============================================================================
 
 """
-    safe_all_problems(n; skip_triangle_above=500)
+    safe_all_problems(n)
 
 Like `all_problems(n)` but filters out problems where x0 is not in C
-(e.g., ModifiedTridiagonal-Triangle) and skips HPolyhedron-based problems
-above the given dimension threshold to avoid excessive computation time.
+(e.g., ModifiedTridiagonal-Triangle where x0=ones(n) violates ∑x ≤ 1).
 """
-function safe_all_problems(n; skip_triangle_above=500)
+function safe_all_problems(n)
     probs = Problem[]
     for prob in all_problems(n)
-        # Skip triangle/HPolyhedron problems at high dimension
-        if n > skip_triangle_above && occursin("Triangle", get_name(prob))
-            continue
-        end
         # Skip problems where x0 is not in C
         try
             x0 = get_x0(prob)
@@ -221,7 +224,7 @@ Generate N Latin Hypercube samples over the given parameter ranges.
 Returns: Matrix of size `(N, length(ranges))`
 """
 function latin_hypercube(N, ranges; seed=42)
-    rng = Random.MersenneTwister(seed)
+    rng = Random.Xoshiro(seed)
     d = length(ranges)
     samples = zeros(N, d)
 
@@ -302,13 +305,17 @@ function print_benchmark_summary(df)
         :iterations => (x -> mean(x[x.>=0])) => :mean_iters,
         :fw_iters => (x -> mean(x[x.>=0])) => :mean_fw_iters,
         :f_evals => (x -> mean(x[x.>=0])) => :mean_fevals,
+        :mean_ls_bt => mean => :mean_bt,
+        :max_ls_bt => maximum => :max_bt,
+        :mean_step => mean => :mean_step,
         :cpu_time => (x -> mean(x[x.>=0])) => :mean_cpu,
     )
     sort!(summary, :mean_iters)
 
     println("  ", rpad("Config", 25), rpad("ConvRate", 10), rpad("MeanIters", 12),
-            rpad("MeanFW", 10), rpad("MeanFev", 12), "MeanCPU(s)")
-    println("  ", "-"^80)
+            rpad("MeanFW", 10), rpad("MeanFev", 12), rpad("MeanBT", 10),
+            rpad("MaxBT", 8), rpad("MeanStep", 12), "MeanCPU(s)")
+    println("  ", "-"^110)
     for row in eachrow(summary)
         println("  ",
             rpad(row.config, 25),
@@ -316,6 +323,9 @@ function print_benchmark_summary(df)
             rpad(@sprintf("%.1f", row.mean_iters), 12),
             rpad(@sprintf("%.1f", row.mean_fw_iters), 10),
             rpad(@sprintf("%.1f", row.mean_fevals), 12),
+            rpad(@sprintf("%.1f", row.mean_bt), 10),
+            rpad(string(row.max_bt), 8),
+            rpad(@sprintf("%.4f", row.mean_step), 12),
             @sprintf("%.4f", row.mean_cpu))
     end
 end
@@ -374,15 +384,21 @@ end
     validate_params(kwargs::NamedTuple) -> Bool
 
 Check that a parameter combination satisfies MISTTDFPM constructor assertions.
+Supports both Algorithm 1 and Algorithm 2 parameter constraints.
 """
 function validate_params(kwargs::NamedTuple)
-    ρ = get(kwargs, :ρ, 0.5)
+    ρ = get(kwargs, :ρ, 0.549)
     θ̄ = get(kwargs, :θ̄, 0.4)
-    t̄ = get(kwargs, :t̄, 0.5)
-    α_min = get(kwargs, :α_min, 0.1)
+    α_min = get(kwargs, :α_min, 4.31)
     α_max = get(kwargs, :α_max, 10.0)
+    ξ̄ = get(kwargs, :ξ̄, 0.418)
+    dir_type = get(kwargs, :dir_type, :AF)
 
-    return (0 < ρ < 1) && (0 < θ̄ < 0.5) && (0 < t̄ < 1) && (α_min < α_max)
+    ok = (0 < ρ < 1) && (0 < θ̄ < 0.5) && (α_min < α_max)
+    if dir_type ∈ (:AF, :hybrid_spectral, :AF_reg)
+        ok = ok && (0 < ξ̄ < 1) && (α_min - (1 + ξ̄)^2 / 4 > 0)
+    end
+    return ok
 end
 
 # =============================================================================

@@ -458,6 +458,142 @@ end
 
 
 # =============================================================================
+# TriangleSet: Lightweight simplex-like constraint set
+# =============================================================================
+
+"""
+    TriangleSet{T} <: LazySet{T}
+
+Simplex-like set: C = {x ∈ ℝⁿ : xᵢ ≥ lower ∀i, ∑xᵢ ≤ β}.
+
+Replaces `HPolyhedron` for triangle/simplex constraints, providing:
+- O(n) support vector (`σ`)
+- O(n) membership test (`∈`)
+- O(n log n) exact projection via Michelot's algorithm
+
+Requires `n * lower ≤ β` for the set to be nonempty.
+"""
+struct TriangleSet{T<:Real} <: LazySet{T}
+    n::Int
+    lower::T
+    β::T
+
+    function TriangleSet(n::Int, lower::T, β::T) where {T<:Real}
+        @assert n * lower ≤ β "TriangleSet is empty: n*lower = $(n*lower) > β = $β"
+        new{T}(n, lower, β)
+    end
+end
+
+TriangleSet(n::Int, lower::Real, β::Real) = TriangleSet(n, Float64(lower), Float64(β))
+
+function LazySets.dim(C::TriangleSet)
+    return C.n
+end
+
+"""
+    Base.in(x::AbstractVector, C::TriangleSet)
+
+Membership test: x ∈ C iff all xᵢ ≥ lower and ∑xᵢ ≤ β.
+"""
+function Base.in(x::AbstractVector, C::TriangleSet)
+    length(x) == C.n || return false
+    all(xi >= C.lower for xi in x) && sum(x) ≤ C.β + eps(C.β)
+end
+
+"""
+    LazySets.an_element(C::TriangleSet)
+
+Return a feasible point in the set. Uses x = (lower, lower, …, lower).
+"""
+function LazySets.an_element(C::TriangleSet)
+    fill(C.lower, C.n)
+end
+
+"""
+    LazySets.σ(d::AbstractVector, C::TriangleSet)
+
+Support vector: argmax{d⋅x : x ∈ C}.
+
+Analytical O(n) computation:
+- Start with x = (lower, …, lower)
+- Allocate remaining budget β - n*lower to the component with largest dᵢ (if dᵢ > 0)
+"""
+function LazySets.σ(d::AbstractVector, C::TriangleSet)
+    n = C.n
+    budget = C.β - n * C.lower
+    s = fill(C.lower, n)
+    j = argmax(d)
+    if d[j] > 0
+        s[j] += budget
+    end
+    return s
+end
+
+"""
+    simplex_project(v::AbstractVector, C::TriangleSet)
+
+Exact projection of `v` onto `C = {x : x ≥ lower, ∑x ≤ β}` using
+Michelot's O(n log n) algorithm.
+
+Reference: Duchi et al. (2008), "Efficient projections onto the ℓ₁-ball
+for learning in high dimensions", ICML.
+Also: Michelot, C. (1986), "A finite algorithm for finding the projection
+of a point onto the canonical simplex of ℝⁿ", JOTA.
+"""
+function simplex_project(v::AbstractVector, C::TriangleSet)
+    n = C.n
+    lower = C.lower
+    β = C.β
+    B = β - n * lower
+
+    # Shift to standard form: y = v - lower, project onto {y ≥ 0, ∑y ≤ B}
+    y = v .- lower
+
+    # Clamp negatives
+    y_plus = max.(y, 0.0)
+
+    # If already feasible, just clamp and return
+    if sum(y_plus) ≤ B
+        return y_plus .+ lower
+    end
+
+    # Need to project onto {y ≥ 0, ∑y = B} (sum constraint is active)
+    # Michelot/Duchi algorithm: sort, find threshold, soft-threshold
+    sorted = sort(y, rev=true)
+    cumsum_sorted = cumsum(sorted)
+
+    ρ = 0
+    for j in 1:n
+        if sorted[j] - (cumsum_sorted[j] - B) / j > 0
+            ρ = j
+        end
+    end
+
+    τ = (cumsum_sorted[ρ] - B) / ρ
+    result = max.(y .- τ, 0.0)
+
+    return result .+ lower
+end
+
+"""
+    exact_project(C::TriangleSet, v)
+
+Exact projection onto TriangleSet via Michelot's O(n log n) algorithm.
+"""
+function exact_project(C::TriangleSet, v)
+    simplex_project(v, C)
+end
+
+"""
+    exact_project(C::TriangleSet, v, it::Iterationcounter)
+
+Exact projection onto TriangleSet (ignores iteration counter).
+"""
+function exact_project(C::TriangleSet, v, it::Iterationcounter)
+    simplex_project(v, C)
+end
+
+# =============================================================================
 # Constraint Set Factories
 # =============================================================================
 
@@ -503,25 +639,11 @@ scaled_ball(n, radius) = Ball2(zeros(n), radius)
 Create the triangle/simplex-like set {x : x ≥ lower, ∑x ≤ β}.
 If β is nothing, uses β = n.
 
-Note: This creates an HPolyhedron which may be slower for high dimensions.
+Returns a `TriangleSet` with O(n log n) projection and O(n) support vector.
 """
 function triangle_set(n; lower=0.0, β=nothing)
     β_val = β === nothing ? Float64(n) : Float64(β)
-
-    # Constraints: x_i ≥ lower for all i, and ∑x_i ≤ β
-    constraints = Vector{HalfSpace{Float64,Vector{Float64}}}()
-
-    # x_i ≥ lower  ⟺  -x_i ≤ -lower
-    for i in 1:n
-        a = zeros(n)
-        a[i] = -1.0
-        push!(constraints, HalfSpace(a, -lower))
-    end
-
-    # ∑x_i ≤ β
-    push!(constraints, HalfSpace(ones(n), β_val))
-
-    HPolyhedron(constraints)
+    TriangleSet(n, Float64(lower), β_val)
 end
 
 
@@ -863,4 +985,1089 @@ function ball_problems(n)
         penalty1_ball(n),
         dixon3dq_ball(n),
     ]
+end
+
+
+# =============================================================================
+# BallBoxSet: Ball2 ∩ Hyperrectangle (no closed-form projection)
+# =============================================================================
+
+"""
+    BallBoxSet{T} <: LazySet{T}
+
+Intersection of a Euclidean ball and a hyperrectangle (box):
+    C = {x : ‖x − c‖ ≤ r} ∩ {x : lo ≤ x ≤ hi}
+
+Neither set contains the other when the box is tight relative to the ball.
+Projection onto C requires solving a QP (no closed form), while the support
+function σ(d, C) is computed in O(n log(1/ε)) via bisection on the Lagrange
+multiplier for the ball constraint.
+
+This is the key constraint type for demonstrating the advantage of inexact
+(Frank-Wolfe) projection over exact projection methods.
+"""
+struct BallBoxSet{T<:Real} <: LazySet{T}
+    ball::Ball2{T, Vector{T}}
+    box::Hyperrectangle{T, Vector{T}, Vector{T}}
+
+    function BallBoxSet(ball::Ball2{T, Vector{T}}, box::Hyperrectangle{T, Vector{T}, Vector{T}}) where {T}
+        @assert LazySets.dim(ball) == LazySets.dim(box) "Ball and box must have same dimension"
+        new{T}(ball, box)
+    end
+end
+
+LazySets.dim(C::BallBoxSet) = LazySets.dim(C.ball)
+
+function Base.in(x::AbstractVector, C::BallBoxSet)
+    x ∈ C.ball && x ∈ C.box
+end
+
+function LazySets.an_element(C::BallBoxSet)
+    c = LazySets.center(C.ball)
+    lo = low(C.box)
+    hi = high(C.box)
+    x = clamp.(c, lo, hi)
+    if norm(x - c) ≤ C.ball.radius
+        return x
+    end
+    # Scale toward center until in ball
+    d = x - c
+    return c + C.ball.radius / norm(d) * d
+end
+
+"""
+    σ(d, C::BallBoxSet)
+
+Support function of Ball ∩ Box via bisection on the Lagrange multiplier.
+
+Solves:  max d'x  s.t.  ‖x − c‖ ≤ r,  lo ≤ x ≤ hi
+
+Algorithm:
+1. If the box support vector is in the ball → ball is inactive, return it.
+2. If the ball support vector is in the box → box is inactive, return it.
+3. Otherwise, bisect on μ > 0 (ball multiplier):
+   x_i(μ) = clamp(c_i + d_i/μ, lo_i, hi_i) and solve ‖x(μ) − c‖² = r².
+   As μ increases, x(μ) moves toward c, so ‖x(μ)−c‖ decreases monotonically.
+"""
+function LazySets.σ(d::AbstractVector, C::BallBoxSet)
+    c = LazySets.center(C.ball)
+    r = C.ball.radius
+    lo = low(C.box)
+    hi = high(C.box)
+    n = length(d)
+
+    # Case 1: box σ is in ball
+    x_box = similar(d)
+    @inbounds for i in 1:n
+        x_box[i] = d[i] > 0 ? hi[i] : lo[i]
+    end
+    if norm(x_box - c) ≤ r
+        return x_box
+    end
+
+    # Case 2: ball σ is in box
+    nd = norm(d)
+    if nd < 1e-15
+        return clamp.(c, lo, hi)
+    end
+    x_ball = c + r * d / nd
+    if all(lo[i] ≤ x_ball[i] ≤ hi[i] for i in 1:n)
+        return x_ball
+    end
+
+    # Case 3: both constraints active — bisect on μ
+    # x_i(μ) = clamp(c_i + d_i/μ, lo_i, hi_i)
+    # ||x(μ) - c||² is decreasing in μ
+    μ_lo = 1e-12
+    μ_hi = 1e12
+    x_μ = similar(d)
+
+    for _ in 1:80
+        μ = sqrt(μ_lo * μ_hi)   # geometric mean for log-scale bisection
+        dist2 = 0.0
+        @inbounds for i in 1:n
+            xi = clamp(c[i] + d[i] / μ, lo[i], hi[i])
+            x_μ[i] = xi
+            dist2 += (xi - c[i])^2
+        end
+        if dist2 > r^2
+            μ_lo = μ
+        else
+            μ_hi = μ
+        end
+    end
+
+    return x_μ
+end
+
+
+# =============================================================================
+# BoxLinearSet: Box + m linear inequality constraints (no closed-form projection)
+# =============================================================================
+
+"""
+    BoxLinearSet{T} <: LazySet{T}
+
+Intersection of a hyperrectangle (box) with m linear inequality constraints:
+    C = {x : lo ≤ x ≤ hi,  A x ≤ b}
+
+where A is m×n and b is m-dimensional.  Projection requires solving a QP
+with box + linear constraints (no closed form).  The support function
+σ(d, C) is computed via Lagrangian dual subgradient descent on the m-dimensional
+dual (cheap when m is small, e.g. m ≤ 50).
+
+A known feasible point `x_feas` must be provided at construction time
+(used by `an_element`).
+"""
+struct BoxLinearSet{T<:Real} <: LazySet{T}
+    lo::Vector{T}
+    hi::Vector{T}
+    A::Matrix{T}       # m × n
+    b::Vector{T}       # m
+    x_feas::Vector{T}  # known feasible point
+
+    function BoxLinearSet(lo::Vector{T}, hi::Vector{T}, A::Matrix{T}, b::Vector{T}, x_feas::Vector{T}) where {T}
+        n = length(lo)
+        m = length(b)
+        @assert length(hi) == n
+        @assert size(A) == (m, n)
+        @assert length(x_feas) == n
+        @assert all(lo .<= x_feas .<= hi) "x_feas must be in box"
+        @assert all(A * x_feas .<= b .+ 1e-10) "x_feas must satisfy Ax ≤ b"
+        new{T}(lo, hi, A, b, x_feas)
+    end
+end
+
+LazySets.dim(C::BoxLinearSet) = length(C.lo)
+
+function Base.in(x::AbstractVector, C::BoxLinearSet)
+    all(C.lo[i] ≤ x[i] ≤ C.hi[i] for i in eachindex(x)) &&
+    all(C.A * x .≤ C.b .+ 1e-10)
+end
+
+LazySets.an_element(C::BoxLinearSet) = copy(C.x_feas)
+
+"""
+    σ(d, C::BoxLinearSet)
+
+Support function via Lagrangian dual subgradient method.
+
+Solves:  max d'x  s.t.  lo ≤ x ≤ hi,  A x ≤ b
+
+The Lagrangian dual is  min_{λ≥0} g(λ)  where
+    g(λ) = max_{lo≤x≤hi} (d − A'λ)'x + λ'b
+
+Each evaluation of g(λ) is O(n) (box support of the reduced cost d − A'λ).
+The dual has only m variables, so subgradient descent converges quickly.
+
+Returns the best feasible primal solution found during the search,
+with a cleanup projection step for approximate feasibility.
+"""
+function LazySets.σ(d::AbstractVector, C::BoxLinearSet)
+    lo = C.lo
+    hi = C.hi
+    A = C.A
+    b = C.b
+    n = length(lo)
+    m = length(b)
+
+    # Quick check: box σ already feasible?
+    x_box = similar(d)
+    @inbounds for i in 1:n
+        x_box[i] = d[i] > 0 ? hi[i] : lo[i]
+    end
+    Ax_box = A * x_box
+    if all(Ax_box[j] ≤ b[j] + 1e-10 for j in 1:m)
+        return x_box
+    end
+
+    # Lagrangian dual subgradient
+    λ = zeros(m)
+    best_obj = -Inf
+    best_x = copy(C.x_feas)
+    x_k = similar(d)
+    α₀ = 1.0
+
+    for k in 1:300
+        # Reduced cost: c = d − A'λ
+        c = d - A' * λ
+
+        # Primal recovery: x*(λ) = box support of c
+        @inbounds for i in 1:n
+            x_k[i] = c[i] > 0 ? hi[i] : lo[i]
+        end
+
+        # Check feasibility, track best
+        Ax_k = A * x_k
+        max_viol = maximum(Ax_k[j] - b[j] for j in 1:m)
+        if max_viol ≤ 1e-8
+            obj = dot(d, x_k)
+            if obj > best_obj
+                best_obj = obj
+                copy!(best_x, x_k)
+            end
+        end
+
+        # Subgradient: ∂g/∂λ = b − A*x*(λ)
+        sg = b - Ax_k
+
+        # Diminishing step size
+        α = α₀ / sqrt(k)
+
+        # Dual update (minimize g): λ ← max(λ − α*∂g, 0)
+        @inbounds for j in 1:m
+            λ[j] = max(λ[j] - α * sg[j], 0.0)
+        end
+    end
+
+    # If no feasible vertex found, cleanup: project onto violated halfspaces
+    if best_obj == -Inf
+        copy!(best_x, x_k)
+        for pass in 1:10
+            Ax = A * best_x
+            feasible = true
+            for j in 1:m
+                viol = Ax[j] - b[j]
+                if viol > 1e-10
+                    feasible = false
+                    # Project onto halfspace j: x ← x − (a'x−b)/‖a‖² · a
+                    a_j = @view A[j, :]
+                    best_x .-= (viol / dot(a_j, a_j)) .* a_j
+                    best_x .= clamp.(best_x, lo, hi)
+                end
+            end
+            feasible && break
+        end
+    end
+
+    return best_x
+end
+
+
+# =============================================================================
+# Constraint Factories for New Types
+# =============================================================================
+
+"""
+    ball_box_constraint(n; radius=1.0, box_half=0.5)
+
+Create Ball(0, radius) ∩ [−box_half, box_half]ⁿ.
+The box is tight relative to the ball, making projection non-trivial.
+"""
+function ball_box_constraint(n; radius=1.0, box_half=0.5)
+    ball = Ball2(zeros(n), Float64(radius))
+    box = Hyperrectangle(zeros(n), fill(Float64(box_half), n))
+    BallBoxSet(ball, box)
+end
+
+"""
+    ball_box_nonneg_constraint(n; radius=1.0, box_hi=0.8)
+
+Create Ball(0, radius) ∩ [0, box_hi]ⁿ.
+Nonnegative variant for problems requiring x ≥ 0.
+"""
+function ball_box_nonneg_constraint(n; radius=1.0, box_hi=0.8)
+    ball = Ball2(zeros(n), Float64(radius))
+    center = fill(Float64(box_hi) / 2, n)
+    rad = fill(Float64(box_hi) / 2, n)
+    box = Hyperrectangle(center, rad)
+    BallBoxSet(ball, box)
+end
+
+"""
+    box_linear_constraint(n, m; seed=42, box_lo=0.0, box_hi=10.0, margin=0.3)
+
+Create box [box_lo, box_hi]ⁿ with m random halfspace constraints.
+
+Halfspaces are generated so that both the box center and the origin are
+feasible (with margin).  The constraint normals are drawn from N(0, 1/n)
+and normalized, then the RHS is set to provide the specified margin around
+the box center.
+"""
+function box_linear_constraint(n, m; seed=42, box_lo=0.0, box_hi=10.0, margin=0.3)
+    rng = Random.Xoshiro(seed)
+    lo = fill(Float64(box_lo), n)
+    hi = fill(Float64(box_hi), n)
+    x_center = fill((Float64(box_lo) + Float64(box_hi)) / 2, n)
+
+    A = randn(rng, m, n)
+    # Normalize rows
+    for j in 1:m
+        A[j, :] ./= norm(@view A[j, :])
+    end
+
+    # Set RHS so center has margin, and origin is also feasible
+    Ax_center = A * x_center
+    Ax_origin = A * zeros(n)
+    b = similar(Ax_center)
+    for j in 1:m
+        b[j] = max(Ax_center[j], Ax_origin[j]) + margin * sqrt(n)
+    end
+
+    BoxLinearSet(lo, hi, A, b, x_center)
+end
+
+"""
+    box_linear_nonneg_constraint(n, m; seed=42, box_hi=10.0, margin=0.3)
+
+Create box [0, box_hi]ⁿ with m random halfspace constraints.
+Ensures both ones(n) and zeros(n) are feasible.
+"""
+function box_linear_nonneg_constraint(n, m; seed=42, box_hi=10.0, margin=0.3)
+    rng = Random.Xoshiro(seed)
+    lo = zeros(n)
+    hi = fill(Float64(box_hi), n)
+    x_feas = ones(n)  # standard initial point for box problems
+
+    A = randn(rng, m, n)
+    for j in 1:m
+        A[j, :] ./= norm(@view A[j, :])
+    end
+
+    # RHS: ensure both x_feas=ones(n) and origin are feasible
+    Ax_feas = A * x_feas
+    Ax_origin = A * zeros(n)
+    b = similar(Ax_feas)
+    for j in 1:m
+        b[j] = max(Ax_feas[j], Ax_origin[j]) + margin * sqrt(n)
+    end
+
+    BoxLinearSet(lo, hi, A, b, x_feas)
+end
+
+
+# =============================================================================
+# Problem Constructors: BallBoxSet
+# =============================================================================
+
+"""
+    exponential_ballbox(n)
+
+ExponentialI on Ball(0,1) ∩ [−0.5, 0.5]ⁿ. Solution x*=0 is feasible.
+"""
+function exponential_ballbox(n)
+    Problem(
+        "Exponential-BallBox",
+        ExponentialI,
+        ball_box_constraint(n; radius=1.0, box_half=0.5),
+        0.3 * ones(n) / sqrt(n),
+        zeros(n)
+    )
+end
+
+"""
+    smooth_sine_ballbox(n)
+
+SmoothSine on Ball(0,1) ∩ [0, 0.8]ⁿ. Solution x*=0 is feasible.
+"""
+function smooth_sine_ballbox(n)
+    Problem(
+        "SmoothSine-BallBox",
+        SmoothSine,
+        ball_box_nonneg_constraint(n; radius=1.0, box_hi=0.8),
+        0.3 * ones(n) / sqrt(n),
+        zeros(n)
+    )
+end
+
+"""
+    nonsmooth_sine_ballbox(n)
+
+NonsmoothSine on Ball(0,1) ∩ [−0.5, 0.5]ⁿ. Solution x*=0 is feasible.
+"""
+function nonsmooth_sine_ballbox(n)
+    Problem(
+        "NonsmoothSine-BallBox",
+        NonsmoothSine,
+        ball_box_constraint(n; radius=1.0, box_half=0.5),
+        0.3 * ones(n) / sqrt(n),
+        zeros(n)
+    )
+end
+
+"""
+    logarithmic_ballbox(n)
+
+Logarithmic on Ball(0,2) ∩ [−0.9, 5]ⁿ. Needs x > −1 for log.
+"""
+function logarithmic_ballbox(n)
+    ball = Ball2(zeros(n), 2.0)
+    center = fill(2.05, n)
+    rad = fill(2.95, n)
+    box = Hyperrectangle(center, rad)  # [−0.9, 5.0]
+    Problem(
+        "Logarithmic-BallBox",
+        Logarithmic,
+        BallBoxSet(ball, box),
+        0.5 * ones(n) / sqrt(n),
+        nothing
+    )
+end
+
+"""
+    penalty1_ballbox(n)
+
+PENALTY1Grad on Ball(0,1) ∩ [−0.5, 0.5]ⁿ.
+"""
+function penalty1_ballbox(n)
+    Problem(
+        "PENALTY1-BallBox",
+        PENALTY1Grad,
+        ball_box_constraint(n; radius=1.0, box_half=0.5),
+        0.3 * ones(n) / sqrt(n),
+        nothing
+    )
+end
+
+
+# =============================================================================
+# Problem Constructors: BoxLinearSet
+# =============================================================================
+
+"""
+    exponential_boxlinear(n; m=20, seed=42)
+
+ExponentialI on [0, 10]ⁿ ∩ {m random halfspaces}. Solution x*=0 is feasible.
+"""
+function exponential_boxlinear(n; m=20, seed=42)
+    Problem(
+        "Exponential-Polytope",
+        ExponentialI,
+        box_linear_nonneg_constraint(n, m; seed=seed, box_hi=10.0),
+        ones(n),
+        zeros(n)
+    )
+end
+
+"""
+    smooth_sine_boxlinear(n; m=20, seed=43)
+
+SmoothSine on [0, 10]ⁿ ∩ {m random halfspaces}. Solution x*=0 is feasible.
+"""
+function smooth_sine_boxlinear(n; m=20, seed=43)
+    Problem(
+        "SmoothSine-Polytope",
+        SmoothSine,
+        box_linear_nonneg_constraint(n, m; seed=seed, box_hi=10.0),
+        ones(n),
+        zeros(n)
+    )
+end
+
+"""
+    polynomial_i_boxlinear(n; m=20, seed=44)
+
+PolynomialI on [0, 10]ⁿ ∩ {m random halfspaces}.
+"""
+function polynomial_i_boxlinear(n; m=20, seed=44)
+    Problem(
+        "PolynomialI-Polytope",
+        PolynomialI,
+        box_linear_nonneg_constraint(n, m; seed=seed, box_hi=10.0),
+        ones(n),
+        nothing
+    )
+end
+
+"""
+    modified_trig_i_boxlinear(n; m=20, seed=45)
+
+ModifiedTrigI on [−3, 10]ⁿ ∩ {m random halfspaces}.
+"""
+function modified_trig_i_boxlinear(n; m=20, seed=45)
+    rng = Random.Xoshiro(seed)
+    lo = fill(-3.0, n)
+    hi = fill(10.0, n)
+    x_feas = ones(n)
+
+    A = randn(rng, m, n)
+    for j in 1:m
+        A[j, :] ./= norm(@view A[j, :])
+    end
+    Ax_feas = A * x_feas
+    Ax_origin = A * zeros(n)
+    b = [max(Ax_feas[j], Ax_origin[j]) + 0.3 * sqrt(n) for j in 1:m]
+
+    Problem(
+        "ModifiedTrigI-Polytope",
+        ModifiedTrigI,
+        BoxLinearSet(lo, hi, A, b, x_feas),
+        ones(n),
+        nothing
+    )
+end
+
+"""
+    logarithmic_boxlinear(n; m=20, seed=46)
+
+Logarithmic on [−0.9, 10]ⁿ ∩ {m random halfspaces}. Needs x > −1.
+"""
+function logarithmic_boxlinear(n; m=20, seed=46)
+    rng = Random.Xoshiro(seed)
+    lo = fill(-0.9, n)
+    hi = fill(10.0, n)
+    x_feas = ones(n)
+
+    A = randn(rng, m, n)
+    for j in 1:m
+        A[j, :] ./= norm(@view A[j, :])
+    end
+    Ax_feas = A * x_feas
+    Ax_origin = A * zeros(n)
+    b = [max(Ax_feas[j], Ax_origin[j]) + 0.3 * sqrt(n) for j in 1:m]
+
+    Problem(
+        "Logarithmic-Polytope",
+        Logarithmic,
+        BoxLinearSet(lo, hi, A, b, x_feas),
+        ones(n),
+        nothing
+    )
+end
+
+
+# =============================================================================
+# Convenience: General constraint problems
+# =============================================================================
+
+"""
+    general_constraint_problems(n; m_halfspaces=20, seed=42)
+
+Return test problems with general convex constraints (no closed-form projection).
+Includes BallBox and BoxLinear (polytope) problems.
+"""
+function general_constraint_problems(n; m_halfspaces=20, seed=42)
+    [
+        # Ball ∩ Box problems
+        exponential_ballbox(n),
+        smooth_sine_ballbox(n),
+        nonsmooth_sine_ballbox(n),
+        logarithmic_ballbox(n),
+        penalty1_ballbox(n),
+        # Box + halfspaces (polytope) problems
+        exponential_boxlinear(n; m=m_halfspaces, seed=seed),
+        smooth_sine_boxlinear(n; m=m_halfspaces, seed=seed+1),
+        polynomial_i_boxlinear(n; m=m_halfspaces, seed=seed+2),
+        modified_trig_i_boxlinear(n; m=m_halfspaces, seed=seed+3),
+        logarithmic_boxlinear(n; m=m_halfspaces, seed=seed+4),
+    ]
+end
+
+
+# =============================================================================
+# Boundary Constraint Constructors (x* on ∂C)
+# =============================================================================
+
+"""
+    shifted_ballbox_constraint(n; radius=1.0, box_half=0.6)
+
+Ball ∩ Box where x* = 0 is on the **boundary** of the ball.
+
+Ball center is at `(radius, 0, …, 0)`, so `‖0 - center‖ = radius` and x* = 0 ∈ ∂Ball.
+Box is `[-box_half, box_half]ⁿ`, centered at origin. The intersection is nonempty
+because the ball extends from `0` to `2·radius` along the first axis.
+"""
+function shifted_ballbox_constraint(n; radius=1.0, box_half=0.6)
+    center = zeros(n)
+    center[1] = radius  # ball center at (r, 0, ..., 0)
+    ball = Ball2(center, Float64(radius))
+    box = Hyperrectangle(zeros(n), fill(Float64(box_half), n))
+    BallBoxSet(ball, box)
+end
+
+"""
+    shifted_ballbox_nonneg_constraint(n; radius=1.0, box_hi=0.8)
+
+Ball ∩ [0, box_hi]ⁿ where x* = 0 is on the boundary of the ball.
+Ball center at `(radius, 0, …, 0)`. Origin is on the ball boundary and at the
+corner of the box.
+"""
+function shifted_ballbox_nonneg_constraint(n; radius=1.0, box_hi=0.8)
+    center = zeros(n)
+    center[1] = radius
+    ball = Ball2(center, Float64(radius))
+    box_center = fill(Float64(box_hi) / 2, n)
+    box_rad = fill(Float64(box_hi) / 2, n)
+    box = Hyperrectangle(box_center, box_rad)
+    BallBoxSet(ball, box)
+end
+
+"""
+    boundary_boxlinear_constraint(n, m; seed=42, box_lo=-3.0, box_hi=3.0, tight_margin=0.01)
+
+Box + m halfspaces where x* = 0 is on the **boundary** of a halfspace.
+
+The first halfspace passes exactly through the origin: `a₁ᵀx ≤ 0`.
+The remaining m-1 halfspaces have tight margins around the origin, making
+iterates likely to leave C and require non-trivial projections.
+"""
+function boundary_boxlinear_constraint(n, m; seed=42, box_lo=-3.0, box_hi=3.0, tight_margin=0.01)
+    rng = Random.Xoshiro(seed)
+    lo = fill(Float64(box_lo), n)
+    hi = fill(Float64(box_hi), n)
+
+    A = randn(rng, m, n)
+    for j in 1:m
+        A[j, :] ./= norm(@view A[j, :])
+    end
+
+    b = similar(A[:, 1])
+    # First halfspace: a₁ᵀx ≤ 0 (passes through origin exactly)
+    b[1] = 0.0
+
+    # Remaining halfspaces: tight margins around origin
+    for j in 2:m
+        # b_j = a_j^T * 0 + tight_margin = tight_margin
+        b[j] = tight_margin * sqrt(n)
+    end
+
+    # Feasible point: origin is on the boundary of halfspace 1,
+    # feasible for all others (a_j^T * 0 = 0 ≤ tight_margin * sqrt(n))
+    x_feas = zeros(n)
+    BoxLinearSet(lo, hi, A, b, x_feas)
+end
+
+"""
+    boundary_boxlinear_nonneg_constraint(n, m; seed=42, box_hi=5.0, tight_margin=0.01)
+
+Nonneg box [0, box_hi]ⁿ + m halfspaces, x* = 0 on boundary of first halfspace.
+"""
+function boundary_boxlinear_nonneg_constraint(n, m; seed=42, box_hi=5.0, tight_margin=0.01)
+    rng = Random.Xoshiro(seed)
+    lo = zeros(n)
+    hi = fill(Float64(box_hi), n)
+
+    A = randn(rng, m, n)
+    for j in 1:m
+        A[j, :] ./= norm(@view A[j, :])
+    end
+
+    b = similar(A[:, 1])
+    b[1] = 0.0  # boundary through origin
+    for j in 2:m
+        b[j] = tight_margin * sqrt(n)
+    end
+
+    x_feas = zeros(n)
+    BoxLinearSet(lo, hi, A, b, x_feas)
+end
+
+"""
+    dense_polytope_constraint(n, m; seed=42, box_lo=-2.0, box_hi=2.0, tight_margin=0.005)
+
+Box + m dense halfspaces, all passing **near** x* = 0 with very tight margins.
+
+This creates a polytope where x* = 0 is near many facets simultaneously,
+maximizing the chance that iterates leave C and require expensive projections.
+The σ computation scales as O(n × m × max_dual_iters) per call.
+"""
+function dense_polytope_constraint(n, m; seed=42, box_lo=-2.0, box_hi=2.0, tight_margin=0.005)
+    rng = Random.Xoshiro(seed)
+    lo = fill(Float64(box_lo), n)
+    hi = fill(Float64(box_hi), n)
+
+    A = randn(rng, m, n)
+    for j in 1:m
+        A[j, :] ./= norm(@view A[j, :])
+    end
+
+    # All halfspaces have tight margins: a_j^T x ≤ tight_margin * sqrt(n)
+    # Origin: a_j^T * 0 = 0 ≤ tight_margin * sqrt(n), so feasible
+    b = fill(tight_margin * sqrt(n), m)
+
+    x_feas = zeros(n)
+    BoxLinearSet(lo, hi, A, b, x_feas)
+end
+
+
+# =============================================================================
+# Problem Constructors: Boundary Constraints (x* on ∂C)
+# =============================================================================
+
+# --- Helpers for feasible starting points ---
+
+"""Feasible interior x0 for shifted BallBox: use an_element (clamps ball center to box)."""
+_shifted_bb_x0(C::BallBoxSet) = an_element(C)
+
+"""Feasible interior x0 for boundary BoxLinear: step inside first halfspace."""
+function _boundary_bl_x0(C::BoxLinearSet)
+    a1 = C.A[1, :]
+    # Move along -a₁ to get strictly inside the first halfspace (a₁ᵀx ≤ 0)
+    x0 = -0.05 * a1
+    clamp.(x0, C.lo, C.hi)
+end
+
+# --- Family 1: Shifted BallBox (x* on ball boundary) ---
+
+function exponential_shifted_ballbox(n)
+    C = shifted_ballbox_constraint(n; radius=1.0, box_half=0.6)
+    Problem("Exponential-ShiftedBB", ExponentialI, C, _shifted_bb_x0(C), zeros(n))
+end
+
+function smooth_sine_shifted_ballbox(n)
+    C = shifted_ballbox_nonneg_constraint(n; radius=1.0, box_hi=0.8)
+    Problem("SmoothSine-ShiftedBB", SmoothSine, C, _shifted_bb_x0(C), zeros(n))
+end
+
+function nonsmooth_sine_shifted_ballbox(n)
+    C = shifted_ballbox_constraint(n; radius=1.0, box_half=0.6)
+    Problem("NonsmoothSine-ShiftedBB", NonsmoothSine, C, _shifted_bb_x0(C), zeros(n))
+end
+
+function polynomial_i_shifted_ballbox(n)
+    C = shifted_ballbox_nonneg_constraint(n; radius=1.0, box_hi=0.8)
+    Problem("PolynomialI-ShiftedBB", PolynomialI, C, _shifted_bb_x0(C), nothing)
+end
+
+function penalty1_shifted_ballbox(n)
+    C = shifted_ballbox_constraint(n; radius=1.0, box_half=0.6)
+    Problem("PENALTY1-ShiftedBB", PENALTY1Grad, C, _shifted_bb_x0(C), nothing)
+end
+
+# --- Family 2: Boundary BoxLinear (x* on halfspace boundary, m=50) ---
+
+function exponential_boundary_polytope(n; m=50, seed=100)
+    C = boundary_boxlinear_nonneg_constraint(n, m; seed=seed)
+    Problem("Exponential-BdryPoly", ExponentialI, C, _boundary_bl_x0(C), zeros(n))
+end
+
+function smooth_sine_boundary_polytope(n; m=50, seed=101)
+    C = boundary_boxlinear_nonneg_constraint(n, m; seed=seed)
+    Problem("SmoothSine-BdryPoly", SmoothSine, C, _boundary_bl_x0(C), zeros(n))
+end
+
+function polynomial_i_boundary_polytope(n; m=50, seed=102)
+    C = boundary_boxlinear_nonneg_constraint(n, m; seed=seed)
+    Problem("PolynomialI-BdryPoly", PolynomialI, C, _boundary_bl_x0(C), nothing)
+end
+
+function modified_trig_i_boundary_polytope(n; m=50, seed=103)
+    C = boundary_boxlinear_constraint(n, m; seed=seed)
+    Problem("ModifiedTrigI-BdryPoly", ModifiedTrigI, C, _boundary_bl_x0(C), nothing)
+end
+
+function logarithmic_boundary_polytope(n; m=50, seed=104)
+    C = boundary_boxlinear_nonneg_constraint(n, m; seed=seed, box_hi=5.0)
+    Problem("Logarithmic-BdryPoly", Logarithmic, C, _boundary_bl_x0(C), nothing)
+end
+
+# --- Family 3: Dense Polytope (many tight halfspaces, m=100) ---
+
+function exponential_dense_polytope(n; m=100, seed=200)
+    C = dense_polytope_constraint(n, m; seed=seed)
+    Problem("Exponential-DensePoly", ExponentialI, C, _boundary_bl_x0(C), zeros(n))
+end
+
+function smooth_sine_dense_polytope(n; m=100, seed=201)
+    C = dense_polytope_constraint(n, m; seed=seed)
+    Problem("SmoothSine-DensePoly", SmoothSine, C, _boundary_bl_x0(C), zeros(n))
+end
+
+function polynomial_i_dense_polytope(n; m=100, seed=202)
+    C = dense_polytope_constraint(n, m; seed=seed)
+    Problem("PolynomialI-DensePoly", PolynomialI, C, _boundary_bl_x0(C), nothing)
+end
+
+function nonsmooth_sine_dense_polytope(n; m=100, seed=203)
+    C = dense_polytope_constraint(n, m; seed=seed)
+    Problem("NonsmoothSine-DensePoly", NonsmoothSine, C, _boundary_bl_x0(C), zeros(n))
+end
+
+function modified_trig_i_dense_polytope(n; m=100, seed=204)
+    C = dense_polytope_constraint(n, m; seed=seed)
+    Problem("ModifiedTrigI-DensePoly", ModifiedTrigI, C, _boundary_bl_x0(C), nothing)
+end
+
+# --- Convenience: all boundary constraint problems ---
+
+"""
+    boundary_constraint_problems(n; m_boundary=50, m_dense=100)
+
+Return test problems where x* = 0 is on the **boundary** of C.
+Three families: shifted BallBox, boundary polytope, dense polytope.
+"""
+function boundary_constraint_problems(n; m_boundary=50, m_dense=100)
+    [
+        # Shifted BallBox (x* on ball boundary)
+        exponential_shifted_ballbox(n),
+        smooth_sine_shifted_ballbox(n),
+        nonsmooth_sine_shifted_ballbox(n),
+        polynomial_i_shifted_ballbox(n),
+        penalty1_shifted_ballbox(n),
+        # Boundary polytope (x* on halfspace boundary, m=50)
+        exponential_boundary_polytope(n; m=m_boundary),
+        smooth_sine_boundary_polytope(n; m=m_boundary),
+        polynomial_i_boundary_polytope(n; m=m_boundary),
+        modified_trig_i_boundary_polytope(n; m=m_boundary),
+        logarithmic_boundary_polytope(n; m=m_boundary),
+        # Dense polytope (many tight halfspaces, m=100)
+        exponential_dense_polytope(n; m=m_dense),
+        smooth_sine_dense_polytope(n; m=m_dense),
+        polynomial_i_dense_polytope(n; m=m_dense),
+        nonsmooth_sine_dense_polytope(n; m=m_dense),
+        modified_trig_i_dense_polytope(n; m=m_dense),
+    ]
+end
+
+
+# =============================================================================
+# Traffic Assignment Problem (Lo & Chen 2000)
+# =============================================================================
+#
+# User-equilibrium (UE) on a 5-node, 5-link network with 2 OD pairs.
+# Reformulated as F(ν) = 0 via the NCP approach of Aashtiani.
+#
+# Network topology:
+#   Nodes: 1,2,3,4,5
+#   Links: 1(1→3), 2(2→3), 3(3→4 upper), 4(3→4 lower), 5(4→5)
+#
+# OD pairs: (1,5) demand=15, (2,5) demand=18.75
+#
+# Paths:
+#   Path 1: links {1,4,5}  OD(1,5)
+#   Path 2: links {1,3,5}  OD(1,5)
+#   Path 3: links {2,4,5}  OD(2,5)
+#   Path 4: links {2,3,5}  OD(2,5)
+#
+# Link-path incidence matrix δ[a,p]:
+#        P1  P2  P3  P4
+# Link1:  1   1   0   0
+# Link2:  0   0   1   1
+# Link3:  0   1   0   1
+# Link4:  1   0   1   0
+# Link5:  1   1   1   1
+#
+# Decision variable: ν = (f₁, f₂, f₃, f₄, π¹, π²) ∈ R⁶
+# Constraint: C = R⁶₊
+#
+# Reference:
+#   Lo, H.K. & Chen, A. (2000). Traffic equilibrium problem with
+#   route-specific costs: formulation and algorithms.
+#   Transportation Research Part B, 34(6), 493–513.
+
+# Link-path incidence matrix (5 links × 4 paths)
+const TA_DELTA = [
+    1  1  0  0;   # Link 1
+    0  0  1  1;   # Link 2
+    0  1  0  1;   # Link 3
+    1  0  1  0;   # Link 4
+    1  1  1  1    # Link 5
+]
+
+# Link parameters: [free-flow time, capacity]
+const TA_LINKS = [
+    15.0  10.0;   # Link 1: 1→3
+    10.0  20.0;   # Link 2: 2→3
+    10.0  20.0;   # Link 3: 3→4 (upper)
+    15.0  15.0;   # Link 4: 3→4 (lower)
+    10.0  30.0    # Link 5: 4→5
+]
+
+# Path-link incidence (transposed for path cost computation): δ[a,p]'
+# Path costs: μ_p = Σ_a δ[a,p] * t_a
+const TA_DELTA_T = TA_DELTA'  # 4 paths × 5 links
+
+# OD demands
+const TA_DEMANDS = [15.0, 18.75]
+
+"""
+    _ta_bpr(flow, free, cap)
+
+BPR (Bureau of Public Roads) link cost function:
+    Cost_a = Free_a × (1 + 0.15 × (Flow_a / Cap_a)⁴)
+"""
+@inline _ta_bpr(flow, free, cap) = free * (1.0 + 0.15 * (flow / cap)^4)
+
+"""
+    _ta_F!(result, ν, extra_cost)
+
+Compute F(ν) = ν + G(ν) - g(ν) for the traffic NCP reformulation.
+
+`extra_cost` is a 4-vector of path-specific additional costs (zero for additive scenario,
+[0,0,0,5] for the non-additive scenario with 5-unit penalty on Path 4).
+"""
+function _ta_F!(result, ν, extra_cost)
+    # Extract path flows and minimum OD costs
+    f = @view ν[1:4]
+    π1, π2 = ν[5], ν[6]
+
+    # Link flows: v_a = Σ_p δ[a,p] * f_p
+    link_flows = TA_DELTA * f
+
+    # BPR link costs
+    t = similar(link_flows)
+    for a in 1:5
+        t[a] = _ta_bpr(link_flows[a], TA_LINKS[a, 1], TA_LINKS[a, 2])
+    end
+
+    # Path costs: μ_p = Σ_a δ[a,p] * t_a + extra_cost_p
+    μ = TA_DELTA_T * t .+ extra_cost
+
+    # G(ν) components
+    G1 = μ[1] - π1       # Path 1 cost gap
+    G2 = μ[2] - π1       # Path 2 cost gap
+    G3 = μ[3] - π2       # Path 3 cost gap
+    G4 = μ[4] - π2       # Path 4 cost gap
+    G5 = f[1] + f[2] - TA_DEMANDS[1]   # OD(1,5) demand conservation
+    G6 = f[3] + f[4] - TA_DEMANDS[2]   # OD(2,5) demand conservation
+
+    # F(ν) = ν + G(ν) - g(ν), where g_i = √(ν_i² + G_i²)
+    G = (G1, G2, G3, G4, G5, G6)
+    for i in 1:6
+        gi = sqrt(ν[i]^2 + G[i]^2)
+        result[i] = ν[i] + G[i] - gi
+    end
+
+    return result
+end
+
+"""
+    TrafficAssignment_Additive(ν)
+
+NCP reformulation F(ν) for the traffic assignment problem (additive costs).
+Network: Lo & Chen (2000), 5 nodes, 5 links, 2 OD pairs.
+"""
+function TrafficAssignment_Additive(ν)
+    result = similar(ν)
+    _ta_F!(result, ν, zeros(4))
+end
+
+"""
+    TrafficAssignment_NonAdditive(ν)
+
+NCP reformulation F(ν) for the traffic assignment problem with non-additive
+route-specific cost: 5-unit extra on Path 4 (links 2-3-5).
+Network: Lo & Chen (2000), 5 nodes, 5 links, 2 OD pairs.
+"""
+function TrafficAssignment_NonAdditive(ν)
+    result = similar(ν)
+    _ta_F!(result, ν, [0.0, 0.0, 0.0, 5.0])
+end
+
+"""
+    traffic_additive()
+
+Traffic Assignment Problem — Scenario 1 (additive path costs).
+Lo & Chen (2000) 5-node network. ν ∈ R⁶₊.
+
+Known solution: ν* ≈ (2.52, 12.48, 4.09, 14.66, 53.87, 38.65)
+"""
+function traffic_additive()
+    Problem(
+        "Traffic-Additive",
+        TrafficAssignment_Additive,
+        box_nonnegative(6),
+        [7.5, 7.5, 9.375, 9.375, 45.0, 35.0],  # equal OD split + cost estimate
+        [2.52, 12.48, 4.09, 14.66, 53.87, 38.65]
+    )
+end
+
+"""
+    traffic_nonadditive()
+
+Traffic Assignment Problem — Scenario 2 (non-additive, 5-unit extra on Path 4).
+Lo & Chen (2000) 5-node network. ν ∈ R⁶₊.
+
+Known solution: ν* ≈ (0.00, 15.00, 13.63, 5.12, 50.33, 40.10)
+"""
+function traffic_nonadditive()
+    Problem(
+        "Traffic-NonAdditive",
+        TrafficAssignment_NonAdditive,
+        box_nonnegative(6),
+        [7.5, 7.5, 9.375, 9.375, 45.0, 35.0],  # equal OD split + cost estimate
+        [0.00, 15.00, 13.63, 5.12, 50.33, 40.10]
+    )
+end
+
+"""
+    traffic_problems()
+
+Return both traffic assignment problem variants (additive and non-additive).
+"""
+traffic_problems() = [traffic_additive(), traffic_nonadditive()]
+
+
+# =============================================================================
+# Starting Points
+# =============================================================================
+
+"""
+    project_feasible(C, v)
+
+Project `v` onto constraint set `C`. Uses exact projection where available,
+Frank-Wolfe fallback for general sets.
+"""
+project_feasible(C::Ball2, v) = exact_project(C, v)
+project_feasible(C::Hyperrectangle, v) = exact_project(C, v)
+project_feasible(C::TriangleSet, v) = simplex_project(v, C)
+project_feasible(C, v) = aproject(C, v)  # FW fallback
+
+"""
+    ensure_feasible(C, v)
+
+Return `v` if it is in `C`, otherwise project it onto `C`.
+"""
+ensure_feasible(C, v) = v ∈ C ? v : project_feasible(C, v)
+
+"""
+    starting_points(n; k=5, seed=42)
+
+Generate `k` diverse starting point generators for dimension `n`.
+
+Returns a vector of `(label, x0_raw)` pairs. The raw point may need projection
+onto the constraint set — use [`expand_starting_points`](@ref) which handles this.
+
+Starting points (inspired by the ISTTDFPM reference paper):
+1. Constant `(0.5, …, 0.5)` — moderate uniform
+2. Harmonic `(1, 1/2, 1/3, …, 1/n)` — structured, decaying
+3. Linear  `(1/n, 2/n, …, 1)` — structured, increasing
+4–k. Random `randn` — seeded for reproducibility
+"""
+function starting_points(n; k=5, seed=42)
+    points = Tuple{String, Vector{Float64}}[]
+
+    # Deterministic: constant, harmonic, linear
+    push!(points, ("sp1_const", 0.5 * ones(n)))
+    push!(points, ("sp2_harmonic", [1.0 / i for i in 1:n]))
+    push!(points, ("sp3_linear", [i / n for i in 1:n]))
+
+    # Random starting points
+    rng = Random.Xoshiro(seed)
+    for j in 1:(k - 3)
+        push!(points, ("sp$(3+j)_rand", randn(rng, n)))
+    end
+
+    return points
+end
+
+"""
+    with_x0(prob::Problem, x0::Vector{Float64}, label::String)
+
+Create a copy of `prob` with a different starting point `x0`.
+The label is appended to the problem name as `"ProbName/label"`.
+"""
+function with_x0(prob::Problem, x0::Vector{Float64}, label::String)
+    Problem("$(prob.name)/$(label)", prob.F, prob.C, x0, prob.x_star)
+end
+
+"""
+    expand_starting_points(problems; k=5, seed=42)
+
+Expand a list of problems by generating `k` starting points per problem.
+Each starting point is projected onto the constraint set to ensure feasibility.
+
+Returns a vector of Problem objects with names like `"Exponential-Ball/sp1_const"`.
+"""
+function expand_starting_points(problems; k=5, seed=42)
+    expanded = Problem[]
+    for prob in problems
+        n = get_dimension(prob)
+        C = get_C(prob)
+        for (label, x0_raw) in starting_points(n; k=k, seed=seed)
+            x0 = ensure_feasible(C, x0_raw)
+            push!(expanded, with_x0(prob, x0, label))
+        end
+    end
+    return expanded
 end

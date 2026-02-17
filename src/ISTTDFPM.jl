@@ -52,6 +52,9 @@ struct STTDFPM{TF,TC,TX}
 
     # Projection parameters
     γ_proj::Float64         # Projection step scaling ∈ (0,2)
+    proj_type::Symbol       # :exact or :inexact
+    θ̄::Float64              # Inexact projection bound (< 1/2)
+    θ::Function             # θ(k) → θ_k tolerance sequence
 
     # Direction parameters
     α_min::Float64          # Spectral parameter lower bound
@@ -63,9 +66,10 @@ struct STTDFPM{TF,TC,TX}
     η₁::Float64             # Clipping lower bound
     η₂::Float64             # Clipping upper bound
 
-    # Iteration counters
-    it::Iterationcounter        # FW projection iterations (for fallback)
+    # Iteration counters and trackers
+    it::Iterationcounter        # FW projection iterations
     f_evals::Iterationcounter   # F-evaluation counter
+    ls_tracker::LSTracker       # Line search backtracking tracker
 end
 
 """
@@ -79,6 +83,9 @@ Construct STTDFPM solver with paper-reported default parameters (Section 4).
 - `β_ls = 0.5`: Line search contraction
 - `σ = 0.01`: Armijo parameter
 - `γ_proj = 1.8`: Projection step scaling ∈ (0,2)
+- `proj_type = :exact`: Projection type (`:exact` or `:inexact`)
+- `θ̄ = 0.4`: Inexact projection bound (< 1/2, used when proj_type=:inexact)
+- `θ = k -> 1/(k+2)`: Inexact projection tolerance sequence
 - `α_min = 1e-10`: Spectral parameter lower bound
 - `α_max = 1e30`: Spectral parameter upper bound
 - `r = 0.1`: Modified difference parameter
@@ -92,6 +99,9 @@ function STTDFPM(F, C;
     β_ls=0.5,
     σ=0.01,
     γ_proj=1.8,
+    proj_type=:exact,
+    θ̄=0.4,
+    θ=k -> 1 / (k + 2),
     α_min=1e-10,
     α_max=1e30,
     r=0.1,
@@ -101,6 +111,7 @@ function STTDFPM(F, C;
 )
     @assert 0 < β_ls < 1 "β_ls must be in (0, 1)"
     @assert 0 < γ_proj < 2 "γ_proj must be in (0, 2)"
+    @assert proj_type ∈ (:exact, :inexact) "proj_type must be :exact or :inexact"
 
     x0_actual = x0 === nothing ? an_element(C) : x0
     @assert x0_actual ∈ C "Initial point x0 must be in C"
@@ -108,8 +119,8 @@ function STTDFPM(F, C;
     f_counter = Iterationcounter()
     F_counted = x -> (increment(f_counter); F(x))
 
-    STTDFPM(F_counted, C, x0_actual, ε, β_ls, σ, γ_proj, α_min, α_max, r, ψ, η₁, η₂,
-            Iterationcounter(), f_counter)
+    STTDFPM(F_counted, C, x0_actual, ε, β_ls, σ, γ_proj, proj_type, θ̄, θ, α_min, α_max, r, ψ, η₁, η₂,
+            Iterationcounter(), f_counter, LSTracker())
 end
 
 # =============================================================================
@@ -141,6 +152,9 @@ struct ISTTDFPM{TF,TC,TX}
 
     # Projection parameters
     γ_proj::Float64
+    proj_type::Symbol       # :exact or :inexact
+    θ̄::Float64              # Inexact projection bound (< 1/2)
+    θ::Function             # θ(k) → θ_k tolerance sequence
 
     # Direction parameters
     α_min::Float64
@@ -155,9 +169,10 @@ struct ISTTDFPM{TF,TC,TX}
     # Inertial parameter
     t̄::Float64              # Inertial parameter bound
 
-    # Iteration counters
+    # Iteration counters and trackers
     it::Iterationcounter
     f_evals::Iterationcounter
+    ls_tracker::LSTracker
 end
 
 """
@@ -174,6 +189,9 @@ function ISTTDFPM(F, C;
     β_ls=0.5,
     σ=0.01,
     γ_proj=1.8,
+    proj_type=:exact,
+    θ̄=0.4,
+    θ=k -> 1 / (k + 2),
     α_min=1e-10,
     α_max=1e30,
     r=0.1,
@@ -184,6 +202,7 @@ function ISTTDFPM(F, C;
 )
     @assert 0 < β_ls < 1 "β_ls must be in (0, 1)"
     @assert 0 < γ_proj < 2 "γ_proj must be in (0, 2)"
+    @assert proj_type ∈ (:exact, :inexact) "proj_type must be :exact or :inexact"
 
     x0_actual = x0 === nothing ? an_element(C) : x0
     @assert x0_actual ∈ C "Initial point x0 must be in C"
@@ -191,8 +210,8 @@ function ISTTDFPM(F, C;
     f_counter = Iterationcounter()
     F_counted = x -> (increment(f_counter); F(x))
 
-    ISTTDFPM(F_counted, C, x0_actual, ε, β_ls, σ, γ_proj, α_min, α_max, r, ψ, η₁, η₂, t̄,
-             Iterationcounter(), f_counter)
+    ISTTDFPM(F_counted, C, x0_actual, ε, β_ls, σ, γ_proj, proj_type, θ̄, θ, α_min, α_max, r, ψ, η₁, η₂, t̄,
+             Iterationcounter(), f_counter, LSTracker())
 end
 
 # =============================================================================
@@ -260,9 +279,6 @@ Find smallest i such that τₖ = β^i satisfies:
 """
 function _sttdfpm_linesearch(F, x, d, β_ls, σ, η₁, η₂; maxiter=100)
     d_norm_sq = dot(d, d)
-    τ = 1.0
-    z = x + τ * d
-    F_z = F(z)
 
     for i in 0:maxiter-1
         τ = β_ls^i
@@ -274,13 +290,15 @@ function _sttdfpm_linesearch(F, x, d, β_ls, σ, η₁, η₂; maxiter=100)
         rhs = σ * τ * clip_val * d_norm_sq
 
         if lhs >= rhs
-            return τ, z, F_z
+            return τ, z, F_z, i, true
         end
     end
 
     # Fallback
-    @warn "STTDFPM line search did not converge within $maxiter iterations"
-    return τ, z, F_z
+    τ = β_ls^(maxiter-1)
+    z = x + τ * d
+    F_z = F(z)
+    return τ, z, F_z, maxiter-1, false
 end
 
 # =============================================================================
@@ -288,24 +306,32 @@ end
 # =============================================================================
 
 """
-    _sttdfpm_project(C, x, z, F_z, γ_proj, it)
+    _sttdfpm_project(C, base, z, F_z, γ_proj, it; proj_type=:exact, ref_point=nothing, θ_k=0.0)
 
-Shared exact projection update for STTDFPM/ISTTDFPM.
+Shared projection update for STTDFPM/ISTTDFPM.
 
-Computes μₖ = ⟨F(zₖ), xₖ - zₖ⟩ / ‖F(zₖ)‖² and projects:
-    xₖ₊₁ = exact_project(C, xₖ - γ·μₖ·F(zₖ))
+Computes μₖ = ⟨F(zₖ), base - zₖ⟩ / ‖F(zₖ)‖² and projects v = base - γ·μₖ·F(zₖ).
+
+When `proj_type === :exact`, uses analytical/FW-fallback exact projection.
+When `proj_type === :inexact`, uses `P(C, ref_point, v, θ_k, it)` where
+`ref_point` must be in C (the current iterate xₖ).
+
+Note: `base` may differ from `ref_point` for ISTTDFPM, where `base = uₖ`
+(inertial point, possibly outside C) and `ref_point = xₖ` (iterate in C).
 """
-function _sttdfpm_project(C, x, z, F_z, γ_proj, it)
+function _sttdfpm_project(C, base, z, F_z, γ_proj, it;
+                          proj_type::Symbol=:exact, ref_point=nothing, θ_k=0.0)
     F_z_norm_sq = dot(F_z, F_z)
     if F_z_norm_sq < 1e-14
         return nothing
     end
 
-    μ_k = dot(F_z, x - z) / F_z_norm_sq
-    v = x - γ_proj * μ_k * F_z
+    μ_k = dot(F_z, base - z) / F_z_norm_sq
+    v = base - γ_proj * μ_k * F_z
 
-    # Use exact projection (dispatch on C type)
-    if C isa Ball2 || C isa Hyperrectangle
+    if proj_type === :inexact
+        return P(C, ref_point, v, θ_k, it)
+    elseif C isa Ball2 || C isa Hyperrectangle || C isa TriangleSet
         return exact_project(C, v)
     else
         return exact_project(C, v, it)
@@ -321,6 +347,7 @@ end
 function Base.iterate(m::STTDFPM)
     reset(m.it)
     reset(m.f_evals)
+    reset(m.ls_tracker)
 
     x = copy(m.x0)
     x_prev = copy(x)
@@ -352,10 +379,16 @@ function Base.iterate(m::STTDFPM, state)
     end
 
     # Line search
-    τ, z, F_z = _sttdfpm_linesearch(m.F, x, d, m.β_ls, m.σ, m.η₁, m.η₂)
+    τ, z, F_z, ls_bt, ls_ok = _sttdfpm_linesearch(m.F, x, d, m.β_ls, m.σ, m.η₁, m.η₂)
+    record(m.ls_tracker, ls_bt, τ, ls_ok)
+    if ls_failed(m.ls_tracker)
+        return nothing
+    end
 
-    # Projection update: xₖ₊₁ = exact_project(C, xₖ - γ·μₖ·F(zₖ))
-    x_next = _sttdfpm_project(m.C, x, z, F_z, m.γ_proj, m.it)
+    # Projection update
+    θ_k = m.proj_type === :inexact ? m.θ(k) : 0.0
+    x_next = _sttdfpm_project(m.C, x, z, F_z, m.γ_proj, m.it;
+                              proj_type=m.proj_type, ref_point=x, θ_k=θ_k)
 
     if x_next === nothing
         return nothing
@@ -377,6 +410,7 @@ Base.eltype(::Type{<:STTDFPM}) = Vector{Float64}
 function Base.iterate(m::ISTTDFPM)
     reset(m.it)
     reset(m.f_evals)
+    reset(m.ls_tracker)
 
     x = copy(m.x0)
     x_prev = copy(x)
@@ -422,10 +456,16 @@ function Base.iterate(m::ISTTDFPM, state)
     end
 
     # Line search (uses u as base point)
-    τ, z, F_z = _sttdfpm_linesearch(m.F, u, d, m.β_ls, m.σ, m.η₁, m.η₂)
+    τ, z, F_z, ls_bt, ls_ok = _sttdfpm_linesearch(m.F, u, d, m.β_ls, m.σ, m.η₁, m.η₂)
+    record(m.ls_tracker, ls_bt, τ, ls_ok)
+    if ls_failed(m.ls_tracker)
+        return nothing
+    end
 
-    # Projection update: xₖ₊₁ = exact_project(C, uₖ - γ·μₖ·F(zₖ))
-    x_next = _sttdfpm_project(m.C, u, z, F_z, m.γ_proj, m.it)
+    # Projection update: base=u (inertial), ref_point=x (iterate in C)
+    θ_k = m.proj_type === :inexact ? m.θ(k) : 0.0
+    x_next = _sttdfpm_project(m.C, u, z, F_z, m.γ_proj, m.it;
+                              proj_type=m.proj_type, ref_point=x, θ_k=θ_k)
 
     if x_next === nothing
         return nothing
@@ -445,17 +485,18 @@ Base.eltype(::Type{<:ISTTDFPM}) = Vector{Float64}
 const STTDFPMTypes = Union{STTDFPM, ISTTDFPM}
 
 """
-    solve(m::Union{STTDFPM,ISTTDFPM}; maxiter=1000, verbose=false, stag_window=0, stag_tol=0.99, div_factor=0.0)
+    solve(m::Union{STTDFPM,ISTTDFPM}; maxiter=1000, verbose=false, stag_window=0, stag_tol=0.99, div_factor=0.0, timeout=0.0)
 
 Run STTDFPM or ISTTDFPM until convergence or maximum iterations.
 
 Returns: (x, k, converged)
 """
-function solve(m::STTDFPMTypes; maxiter=1000, verbose=false, stag_window=0, stag_tol=0.99, div_factor=0.0)
+function solve(m::STTDFPMTypes; maxiter=1000, verbose=false, stag_window=0, stag_tol=0.99, div_factor=0.0, timeout=0.0)
     x = nothing
     k = -1
     residual_history = stag_window > 0 ? Float64[] : nothing
     initial_res = NaN
+    t_start = timeout > 0 ? time() : 0.0
 
     for (i, xi) in enumerate(Iterators.take(m, maxiter))
         x = xi
@@ -469,6 +510,11 @@ function solve(m::STTDFPMTypes; maxiter=1000, verbose=false, stag_window=0, stag
 
         if k == 0 && !isnan(res)
             initial_res = res
+        end
+
+        if timeout > 0 && k % 10 == 0 && (time() - t_start) > timeout
+            verbose && println("Timeout at iteration $k ($(timeout)s)")
+            break
         end
 
         if div_factor > 0 && !isnan(res) && !isnan(initial_res) && initial_res > 0

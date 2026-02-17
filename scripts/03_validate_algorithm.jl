@@ -55,37 +55,53 @@ println("="^70)
 
 # =============================================================================
 # 1.1 inertial_step
+#
+# w_k = (1 - λ_k) x_k + λ_k w_{k-1}
+# λ̄_k = min(τ_k / ‖x_k - w_{k-1}‖, λ) when x ≠ w_prev, else λ̄_k = λ
 # =============================================================================
 
 println("\n--- 1.1 inertial_step ---")
 
-# Case A: Normal -- tau/||diff|| < lambda, so tau binds
+# Case A: τ binding — τ/‖diff‖ < λ
 let
-    w, lk = inertial_step([0.0, 0.0], [1.0, 0.0], 0.5, 0.9)
+    x = [1.0, 0.0]
+    w_prev = [0.0, 0.0]
+    # diff = x - w_prev = [1,0], ‖diff‖ = 1, λ̄ = min(0.5/1, 0.9) = 0.5
+    # w = (1-0.5)*[1,0] + 0.5*[0,0] = [0.5, 0]
+    w, lk = inertial_step(x, w_prev, 0.5, 0.9)
     check(isapprox(lk, 0.5; atol=tol), "1.1a: lambda_k = 0.5 (tau binding)")
-    check(isapprox(w, [1.5, 0.0]; atol=tol), "1.1a: w = [1.5, 0]")
+    check(isapprox(w, [0.5, 0.0]; atol=tol), "1.1a: w = [0.5, 0]")
 end
 
-# Case B: lambda binding -- tau/||diff|| > lambda
+# Case B: λ binding — τ/‖diff‖ > λ
 let
-    w, lk = inertial_step([0.0, 0.0], [1.0, 0.0], 2.0, 0.9)
+    x = [1.0, 0.0]
+    w_prev = [0.0, 0.0]
+    # diff = [1,0], ‖diff‖ = 1, λ̄ = min(2.0/1, 0.9) = 0.9
+    # w = (1-0.9)*[1,0] + 0.9*[0,0] = [0.1, 0]
+    w, lk = inertial_step(x, w_prev, 2.0, 0.9)
     check(isapprox(lk, 0.9; atol=tol), "1.1b: lambda_k = 0.9 (lambda binding)")
-    check(isapprox(w, [1.9, 0.0]; atol=tol), "1.1b: w = [1.9, 0]")
+    check(isapprox(w, [0.1, 0.0]; atol=tol), "1.1b: w = [0.1, 0]")
 end
 
-# Case C: x_prev == x (zero diff, lambda_k = lambda)
+# Case C: x == w_prev (zero diff, λ_k = λ)
 let
-    w, lk = inertial_step([1.0, 1.0], [1.0, 1.0], 0.5, 0.9)
-    check(isapprox(lk, 0.9; atol=tol), "1.1c: lambda_k = lambda when x_prev == x")
-    check(isapprox(w, [1.0, 1.0]; atol=tol), "1.1c: w = x when x_prev == x")
+    x = [1.0, 1.0]
+    w_prev = [1.0, 1.0]
+    w, lk = inertial_step(x, w_prev, 0.5, 0.9)
+    check(isapprox(lk, 0.9; atol=tol), "1.1c: lambda_k = lambda when x == w_prev")
+    check(isapprox(w, [1.0, 1.0]; atol=tol), "1.1c: w = x when x == w_prev")
 end
 
 # Case D: 3D vector
 let
-    w, lk = inertial_step([1.0, 2.0, 3.0], [2.0, 2.0, 3.0], 0.3, 0.8)
-    # diff = [1,0,0], ||diff|| = 1, lambda_bar = min(0.3/1, 0.8) = 0.3
+    x = [2.0, 2.0, 3.0]
+    w_prev = [1.0, 2.0, 3.0]
+    # diff = [1,0,0], ‖diff‖ = 1, λ̄ = min(0.3/1, 0.8) = 0.3
+    # w = (1-0.3)*[2,2,3] + 0.3*[1,2,3] = [1.7, 2, 3]
+    w, lk = inertial_step(x, w_prev, 0.3, 0.8)
     check(isapprox(lk, 0.3; atol=tol), "1.1d: lambda_k = 0.3 in 3D")
-    check(isapprox(w, [2.3, 2.0, 3.0]; atol=tol), "1.1d: w = [2.3, 2, 3]")
+    check(isapprox(w, [1.7, 2.0, 3.0]; atol=tol), "1.1d: w = [1.7, 2, 3]")
 end
 
 
@@ -97,17 +113,18 @@ println("\n--- 1.2 compute_direction (k=0) ---")
 
 let
     F_w = [0.7, -0.3, 0.5]
-    params = DirectionParams(0.1, 10.0, 1.0, 0.5, k -> 0.25)
-    d, theta_k = compute_direction(zeros(3), zeros(3), zeros(3), F_w, zeros(3), 0, params)
+    params = DirectionParams(1.0, 10.0, 1.0, 0.5, :y)
+    d, theta_k, p_k = compute_direction(zeros(3), zeros(3), zeros(3), F_w, zeros(3), 0, params, zeros(3))
     check(isapprox(d, -F_w; atol=tol), "1.2: d_0 = -F(w_0)")
     check(isapprox(theta_k, 1.0; atol=tol), "1.2: theta_k = 1.0 at k=0")
+    check(isapprox(p_k, zeros(3); atol=tol), "1.2: p_k = zeros at k=0")
 end
 
 # Extra: different F_w
 let
     F_w = [1.0, 2.0, 3.0, 4.0, 5.0]
-    params = DirectionParams(0.1, 10.0, 1.0, 0.5, k -> 0.25)
-    d, theta_k = compute_direction(ones(5), ones(5), zeros(5), F_w, F_w, 0, params)
+    params = DirectionParams(1.0, 10.0, 1.0, 0.5, :y)
+    d, theta_k, p_k = compute_direction(ones(5), ones(5), zeros(5), F_w, F_w, 0, params, zeros(5))
     check(isapprox(d, -F_w; atol=tol), "1.2: d_0 = -F(w_0) (5D)")
     check(isapprox(theta_k, 1.0; atol=tol), "1.2: theta_k = 1.0 at k=0 (5D)")
 end
@@ -115,98 +132,129 @@ end
 
 # =============================================================================
 # 1.3 compute_direction at k >= 1
+#
+# Formula:
+#   d_k = -θ_k F(w_k) + β_k d_{k-1} + ξ_k (F(w_k)ᵀd_{k-1}/μ_k) p_k
+#
+# where:
+#   γ_{k-1} = 1 + max(0, -⟨y, d_prev⟩ / ‖d_prev‖²)
+#   v = y + γ d_prev
+#   θ_k = P_{[α_min,α_max]}(vᵀs / vᵀv)
+#   μ_k = max(κ ‖d_prev‖ ‖p_prev‖, ‖F_w_prev‖²)
+#   β_k = F(w_k)ᵀp_prev/μ_k - ‖p_prev‖² F(w_k)ᵀd_prev/μ_k²
+#   ξ_k = min(ξ̄, max(0, p_kᵀ(y-s)/‖p_k‖²))
 # =============================================================================
 
 println("\n--- 1.3 compute_direction (k>=1) ---")
 
 let
-    # Set up specific inputs
     w = [1.0, 2.0, 3.0]
     w_prev = [0.5, 1.5, 2.5]
     d_prev = [-0.5, -0.3, -0.1]
     F_w = [0.7, 0.4, 0.2]
     F_w_prev = [1.0, 0.8, 0.5]
+    p_prev = [0.3, 0.2, 0.1]  # previous p_k
     k = 1
-    a_min, a_max, kappa, tbar = 0.1, 10.0, 1.0, 0.5
-    t_val = 0.25
-    params = DirectionParams(a_min, a_max, kappa, tbar, k -> t_val)
+    a_min, a_max, kappa, xi_bar = 1.0, 10.0, 1.0, 0.5
+    p_choice = :y
 
-    # Recompute all intermediates in the test (same formulas as direction.jl)
+    params = DirectionParams(a_min, a_max, kappa, xi_bar, p_choice)
+
+    # Recompute intermediates (same formulas as direction.jl)
     y = F_w - F_w_prev
     s = w - w_prev
-    Fp_nsq = dot(F_w_prev, F_w_prev)
-    gamma = 1.0 + max(0.0, -dot(y, d_prev) / Fp_nsq)
+
+    # γ uses ‖d_prev‖² denominator
+    d_prev_nsq = dot(d_prev, d_prev)
+    gamma = 1.0 + max(0.0, -dot(y, d_prev) / d_prev_nsq)
     v = y + gamma * d_prev
     v_nsq = dot(v, v)
     theta_exp = clamp(dot(v, s) / v_nsq, a_min, a_max)
-    mu = max(kappa * norm(d_prev) * norm(y), Fp_nsq)
-    t_k = clamp(t_val, 0.0, tbar)
+
+    # μ uses p_prev
+    Fp_nsq = dot(F_w_prev, F_w_prev)
+    mu = max(kappa * norm(d_prev) * norm(p_prev), Fp_nsq)
+
+    # p_k = y (p_choice = :y)
+    p_k_exp = copy(y)
+
+    # ξ_k = min(ξ̄, max(0, p_kᵀ(y-s)/‖p_k‖²))
+    p_k_nsq = dot(p_k_exp, p_k_exp)
+    xi_k = p_k_nsq > 0 ? min(xi_bar, max(0.0, dot(p_k_exp, y - s) / p_k_nsq)) : 0.0
+
+    # β_k = F(w_k)ᵀp_prev/μ - ‖p_prev‖² F(w_k)ᵀd_prev/μ²
     Fd = dot(F_w, d_prev)
-    Fy = dot(F_w, y)
-    y_nsq = dot(y, y)
-    beta = theta_exp * Fy / mu - y_nsq * Fd / mu^2
-    alpha_dir = t_k * theta_exp * Fd / mu
-    d_exp = -theta_exp * F_w + beta * d_prev + alpha_dir * y
+    Fp = dot(F_w, p_prev)
+    p_prev_nsq = dot(p_prev, p_prev)
+    beta = Fp / mu - p_prev_nsq * Fd / mu^2
+
+    coeff_third = xi_k * Fd / mu
+    d_exp = -theta_exp * F_w + beta * d_prev + coeff_third * p_k_exp
 
     # Call the function
-    d, theta_k = compute_direction(w, w_prev, d_prev, F_w, F_w_prev, k, params)
+    d, theta_k, p_k = compute_direction(w, w_prev, d_prev, F_w, F_w_prev, k, params, p_prev)
 
     check(isapprox(theta_k, theta_exp; atol=tol), "1.3: theta_k matches formula")
     check(isapprox(d, d_exp; atol=tol), "1.3: d matches full formula")
+    check(isapprox(p_k, p_k_exp; atol=tol), "1.3: p_k = y (p_choice=:y)")
     check(gamma >= 1.0, "1.3: gamma >= 1")
     check(theta_k >= a_min - tol && theta_k <= a_max + tol, "1.3: theta_k in [a_min, a_max]")
 end
 
-# Second test case with different values where gamma > 1
+# Second test case: p_choice = :F_w
 let
     w = [2.0, 1.0]
     w_prev = [1.0, 0.5]
     d_prev = [-1.0, -0.5]
     F_w = [0.5, 0.3]
     F_w_prev = [0.8, 0.6]
+    p_prev = [-0.3, -0.2]
     k = 2
-    a_min, a_max, kappa, tbar = 0.1, 10.0, 1.0, 0.5
-    t_val = 0.25
-    params = DirectionParams(a_min, a_max, kappa, tbar, k -> t_val)
+    a_min, a_max, kappa, xi_bar = 1.0, 10.0, 1.0, 0.5
+
+    params = DirectionParams(a_min, a_max, kappa, xi_bar, :F_w)
 
     y = F_w - F_w_prev
     s = w - w_prev
-    Fp_nsq = dot(F_w_prev, F_w_prev)
-
-    # Check if -dot(y, d_prev) > 0 to get gamma > 1
-    neg_yd = -dot(y, d_prev)
-    gamma = 1.0 + max(0.0, neg_yd / Fp_nsq)
+    d_prev_nsq = dot(d_prev, d_prev)
+    gamma = 1.0 + max(0.0, -dot(y, d_prev) / d_prev_nsq)
     v = y + gamma * d_prev
     v_nsq = dot(v, v)
     theta_exp = v_nsq > 0 ? clamp(dot(v, s) / v_nsq, a_min, a_max) : (a_min + a_max) / 2
-    mu = max(kappa * norm(d_prev) * norm(y), Fp_nsq)
-    t_k = clamp(t_val, 0.0, tbar)
+    Fp_nsq = dot(F_w_prev, F_w_prev)
+    mu = max(kappa * norm(d_prev) * norm(p_prev), Fp_nsq)
+
+    p_k_exp = copy(F_w)  # p_choice = :F_w
+    p_k_nsq = dot(p_k_exp, p_k_exp)
+    xi_k = p_k_nsq > 0 ? min(xi_bar, max(0.0, dot(p_k_exp, y - s) / p_k_nsq)) : 0.0
+
     Fd = dot(F_w, d_prev)
-    Fy = dot(F_w, y)
-    y_nsq = dot(y, y)
-    beta = theta_exp * Fy / mu - y_nsq * Fd / mu^2
-    alpha_dir = t_k * theta_exp * Fd / mu
-    d_exp = -theta_exp * F_w + beta * d_prev + alpha_dir * y
+    Fp = dot(F_w, p_prev)
+    p_prev_nsq = dot(p_prev, p_prev)
+    beta = Fp / mu - p_prev_nsq * Fd / mu^2
+    coeff_third = xi_k * Fd / mu
+    d_exp = -theta_exp * F_w + beta * d_prev + coeff_third * p_k_exp
 
-    d, theta_k = compute_direction(w, w_prev, d_prev, F_w, F_w_prev, k, params)
+    d, theta_k, p_k = compute_direction(w, w_prev, d_prev, F_w, F_w_prev, k, params, p_prev)
 
-    check(isapprox(d, d_exp; atol=tol), "1.3: d matches formula (case 2)")
-    check(isapprox(theta_k, theta_exp; atol=tol), "1.3: theta_k matches (case 2)")
+    check(isapprox(d, d_exp; atol=tol), "1.3: d matches formula (p_choice=:F_w)")
+    check(isapprox(theta_k, theta_exp; atol=tol), "1.3: theta_k matches (p_choice=:F_w)")
+    check(isapprox(p_k, F_w; atol=tol), "1.3: p_k = F_w (p_choice=:F_w)")
 end
 
 
 # =============================================================================
-# 1.4 Sufficient descent (Lemma 3.2)
-# 1.5 Trust region (Lemma 3.2)
+# 1.4 Sufficient descent (Lemma)
+# 1.5 Trust region (Lemma)
 #
 # F(w_k)^T d_k <= -m1 ||F(w_k)||^2   (sufficient descent)
-# m1 ||F(w_k)|| <= ||d_k|| <= m2 ||F(w_k)||   (trust region)
+# m1 ||F(w_k)|| <= ||d_k|| <= c2 ||F(w_k)||   (trust region)
 #
-# m1 = alpha_min * (1 - (1 + tbar)^2 / 4)
-# m2 = alpha_max + (tbar + 1) * alpha_max / kappa + 1 / kappa^2
+# m1 = min(1, alpha_min - (1+xi_bar)^2/4)
+# c2 = alpha_max + (xi_bar+1)/kappa + 1/kappa^2
 # =============================================================================
 
-println("\n--- 1.4 Sufficient descent + 1.5 Trust region (Lemma 3.2) ---")
+println("\n--- 1.4 Sufficient descent + 1.5 Trust region ---")
 
 for (pname, prob) in [("exponential_ball(10)", exponential_ball(10)),
     ("smooth_sine_box(10)", smooth_sine_box(10))]
@@ -219,15 +267,15 @@ for (pname, prob) in [("exponential_ball(10)", exponential_ball(10)),
     params = DirectionParams(solver)
     it = Iterationcounter()
 
-    m1 = solver.α_min * (1.0 - (1.0 + solver.t̄)^2 / 4.0)
-    m2 = solver.α_max + (solver.t̄ + 1.0) * solver.α_max / solver.κ + 1.0 / solver.κ^2
+    m1 = min(1.0, solver.α_min - (1.0 + solver.ξ̄)^2 / 4.0)
+    c2 = solver.α_max + (solver.ξ̄ + 1.0) / solver.κ + 1.0 / solver.κ^2
 
     # Manual iteration loop
-    x_prev = copy(x0)
     x = copy(x0)
     w_prev = copy(x0)
     d_prev = zeros(length(x0))
     F_w_prev = F(x0)
+    p_prev = zeros(length(x0))
 
     descent_ok = true
     trust_ok = true
@@ -238,12 +286,12 @@ for (pname, prob) in [("exponential_ball(10)", exponential_ball(10)),
         if k == 0
             w_cur = copy(x)
             F_w_cur = F(w_cur)
-            d_cur, _ = compute_direction(w_cur, w_cur, zeros(length(x)), F_w_cur, F_w_cur, 0, params)
+            d_cur, _, p_cur = compute_direction(w_cur, w_cur, zeros(length(x)), F_w_cur, F_w_cur, 0, params, zeros(length(x)))
         else
             tau_k = solver.τ(k)
-            w_cur, _ = inertial_step(x_prev, x, tau_k, solver.λ)
+            w_cur, _ = inertial_step(x, w_prev, tau_k, solver.λ)
             F_w_cur = F(w_cur)
-            d_cur, _ = compute_direction(w_cur, w_prev, d_prev, F_w_cur, F_w_prev, k, params)
+            d_cur, _, p_cur = compute_direction(w_cur, w_prev, d_prev, F_w_cur, F_w_prev, k, params, p_prev)
         end
 
         if norm(d_cur) < 1e-14
@@ -266,9 +314,9 @@ for (pname, prob) in [("exponential_ball(10)", exponential_ball(10)),
             trust_ok = false
             println("    trust lower FAIL at k=$k: ||d|| = $d_norm < m1*||F|| = $(m1 * Fw_norm)")
         end
-        if d_norm > m2 * Fw_norm + bound_tol
+        if d_norm > c2 * Fw_norm + bound_tol
             trust_ok = false
-            println("    trust upper FAIL at k=$k: ||d|| = $d_norm > m2*||F|| = $(m2 * Fw_norm)")
+            println("    trust upper FAIL at k=$k: ||d|| = $d_norm > c2*||F|| = $(c2 * Fw_norm)")
         end
 
         # Advance state
@@ -278,11 +326,11 @@ for (pname, prob) in [("exponential_ball(10)", exponential_ball(10)),
         theta_proj = solver.θ(k)
         x_next = P(C, x, v, theta_proj, it)
 
-        x_prev = copy(x)
         x = x_next
         w_prev = copy(w_cur)
         d_prev = copy(d_cur)
         F_w_prev = copy(F_w_cur)
+        p_prev = copy(p_cur)
         n_iters = k
     end
 
@@ -349,17 +397,15 @@ let
     w = [2.0, 0.0]
     z = [1.0, 0.0]
     F_z = [1.0, 0.0]
-    # zeta = <[1,0],[1,0]> / 1 = 1.0
     zeta = compute_projection_step(w, z, F_z)
     check(isapprox(zeta, 1.0; atol=tol), "1.7c: zeta = 1.0")
 end
 
-# Case D: negative zeta (when F_z and w-z point in opposite directions)
+# Case D: negative zeta
 let
     w = [0.0, 0.0]
     z = [1.0, 0.0]
     F_z = [1.0, 0.0]
-    # zeta = <[1,0],[-1,0]> / 1 = -1.0
     zeta = compute_projection_step(w, z, F_z)
     check(isapprox(zeta, -1.0; atol=tol), "1.7d: zeta = -1.0 (negative)")
 end
@@ -369,9 +415,6 @@ let
     w = [3.0, 1.0, 2.0]
     z = [1.0, 0.0, 1.0]
     F_z = [2.0, 1.0, 0.5]
-    # w - z = [2, 1, 1]
-    # <F_z, w-z> = 4 + 1 + 0.5 = 5.5
-    # ||F_z||^2 = 4 + 1 + 0.25 = 5.25
     zeta = compute_projection_step(w, z, F_z)
     check(isapprox(zeta, 5.5 / 5.25; atol=tol), "1.7e: zeta = 5.5/5.25 (3D)")
 end
@@ -461,7 +504,6 @@ for n in [10, 100, 1000]
             check(norm(F(x)) < solver.ε, "2.1 $pname n=$n: ||F(x)|| < eps")
             check(norm(x - x_star) < 1e-4, "2.1 $pname n=$n: ||x - x*|| < 1e-4")
         else
-            # Register additional failures so count stays consistent
             _nfailed[] += 2
             println("  FAIL: 2.1 $pname n=$n: ||F(x)|| < eps (did not converge)")
             println("  FAIL: 2.1 $pname n=$n: ||x - x*|| < 1e-4 (did not converge)")
@@ -497,8 +539,6 @@ for (pname, prob) in [("exponential_ball(50)", exponential_ball(50)),
         check(residuals[end] < solver.ε,
             "2.2 $pname: final residual < tolerance")
 
-        # Check overall decreasing trend: final < initial, and fewer than 30%
-        # of iterations have increasing residual
         n_increases = count(i -> residuals[i] > residuals[i-1] + 1e-14, 2:nres)
         frac_inc = n_increases / (nres - 1)
         check(frac_inc < 0.3, "2.2 $pname: <30% iterations with residual increase (got $(round(frac_inc*100,digits=1))%)")
@@ -533,8 +573,6 @@ for n in [10, 100, 1000]
             status = converged ? "Yes" : "No"
             println("  ", rpad(pname, 35), rpad(string(k), 8), rpad(status, 6), @sprintf("%.2e", fnorm))
 
-            # Hard convergence check only for known-solution problems;
-            # informational for others (some problems may not converge)
             x_star = get_solution(prob)
             if x_star !== nothing
                 check(converged, "2.3 $pname n=$n: converged")
@@ -566,10 +604,6 @@ println("="^70)
 
 # =============================================================================
 # 3.1 Distance monotonicity (when x* is known)
-#
-# From convergence proof: ||x_{k+1} - x*||^2 <= ||w_k - x*||^2 (up to
-# summable error tau_k). Track ||x_k - x*|| and verify approximately
-# non-increasing.
 # =============================================================================
 
 println("\n--- 3.1 Distance monotonicity ---")
@@ -591,17 +625,14 @@ for (pname, prob) in [("exponential_ball(10)", exponential_ball(10)),
     check(nd >= 2, "3.1 $pname: produced iterations (got $nd)")
 
     if nd >= 2
-        # Final distance < 10% of initial
         check(distances[end] < 0.1 * distances[1],
             "3.1 $pname: final dist < 10% of initial")
 
-        # Count increases -- allow small transient increases (summable error)
         n_inc = count(i -> distances[i] > distances[i-1] + 1e-10, 2:nd)
         frac_inc = n_inc / (nd - 1)
         check(frac_inc < 0.3,
             "3.1 $pname: <30% iterations with dist increase (got $(round(frac_inc*100,digits=1))%)")
 
-        # Overall monotone trend: max distance in second half < max in first half
         half = nd ÷ 2
         if half >= 1
             max_first = maximum(distances[1:half])
@@ -615,12 +646,6 @@ end
 
 # =============================================================================
 # 3.2 Exact projection comparison
-#
-# Run with near-exact projection (theta_k = 0.001) vs default inexact
-# and confirm both converge to the same solution.
-#
-# NOTE: theta = k -> 0.0 would cause FW to loop forever (stopping criterion
-# FW_gap < 0 is never satisfied). We use a small positive theta instead.
 # =============================================================================
 
 println("\n--- 3.2 Exact projection comparison ---")
@@ -631,11 +656,9 @@ for (pname, prob) in [("exponential_ball(10)", exponential_ball(10)),
     C = get_C(prob)
     x0 = get_x0(prob)
 
-    # Inexact: default theta
     solver_inexact = MISTTDFPM(F, C; x0=x0)
     x_inex, k_inex, conv_inex = solve(solver_inexact; maxiter=2000)
 
-    # Near-exact: very small theta
     solver_exact = MISTTDFPM(F, C; x0=x0, θ=k -> 0.001)
     x_exact, k_exact, conv_exact = solve(solver_exact; maxiter=2000)
 
@@ -647,13 +670,10 @@ for (pname, prob) in [("exponential_ball(10)", exponential_ball(10)),
         check(dist < 1e-3,
             "3.2 $pname: ||x_inexact - x_exact|| = $(round(dist, sigdigits=3)) < 1e-3")
 
-        # Both should be close to x* = 0
         x_star = get_solution(prob)
         if x_star !== nothing
-            check(norm(x_inex - x_star) < 1e-4,
-                "3.2 $pname: inexact near x*")
-            check(norm(x_exact - x_star) < 1e-4,
-                "3.2 $pname: near-exact near x*")
+            check(norm(x_inex - x_star) < 1e-4, "3.2 $pname: inexact near x*")
+            check(norm(x_exact - x_star) < 1e-4, "3.2 $pname: near-exact near x*")
         end
     end
 end
@@ -661,9 +681,6 @@ end
 
 # =============================================================================
 # 3.3 MSTTDFPM (non-inertial variant)
-#
-# Verify that MSTTDFPM(F, C; ...) == MISTTDFPM(F, C; λ=0.0, ...) converges
-# on known-solution problems and agrees with the inertial version.
 # =============================================================================
 
 println("\n--- 3.3 MSTTDFPM (non-inertial variant) ---")
@@ -677,7 +694,6 @@ for n in [10, 100]
         x0 = get_x0(prob)
         x_star = get_solution(prob)
 
-        # Run non-inertial variant
         solver_ni = MSTTDFPM(F, C; x0=x0)
         x_ni, k_ni, conv_ni = solve(solver_ni; maxiter=2000)
 
@@ -688,7 +704,6 @@ for n in [10, 100]
             check(norm(x_ni - x_star) < 1e-4,
                 "3.3 $pname n=$n: MSTTDFPM ||x - x*|| < 1e-4")
 
-            # Compare with inertial variant
             solver_i = MISTTDFPM(F, C; x0=x0)
             x_i, _, conv_i = solve(solver_i; maxiter=2000)
 

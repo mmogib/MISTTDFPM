@@ -12,6 +12,47 @@ function increment(it::Iterationcounter) it.value = it.value+1 end
 function reset(it::Iterationcounter) it.value = 0 end
 value(it::Iterationcounter) = it.value
 
+"""
+    LSTracker
+
+Accumulates per-iteration line search statistics: backtracking count and step size.
+"""
+const LS_FAIL_LIMIT = 3  # stop after this many consecutive LS failures
+
+mutable struct LSTracker
+    bt_counts::Vector{Int}
+    step_sizes::Vector{Float64}
+    consec_fails::Int       # consecutive line search failures
+end
+
+LSTracker() = LSTracker(Int[], Float64[], 0)
+
+function reset(t::LSTracker)
+    empty!(t.bt_counts)
+    empty!(t.step_sizes)
+    t.consec_fails = 0
+end
+
+function record(t::LSTracker, bt::Int, step::Float64, success::Bool)
+    push!(t.bt_counts, bt)
+    push!(t.step_sizes, step)
+    if success
+        t.consec_fails = 0
+    else
+        t.consec_fails += 1
+    end
+end
+
+ls_failed(t::LSTracker) = t.consec_fails >= LS_FAIL_LIMIT
+
+function ls_summary(t::LSTracker)
+    n = length(t.bt_counts)
+    if n == 0
+        return (mean_bt=0.0, max_bt=0, mean_step=0.0)
+    end
+    (mean_bt=mean(t.bt_counts), max_bt=maximum(t.bt_counts), mean_step=mean(t.step_sizes))
+end
+
 # Base.show(it::Iterationcounter) = Base.show(it.value)
 # Base.show(io, it::Iterationcounter) = Base.show(io, it.value)
 # Base.show(io, mime, it::Iterationcounter) = Base.show(io, mime, it.value)
@@ -125,11 +166,11 @@ end
 """
 Approximate projection using the Conditional Gradient method.
 """
-function aproject(s,y;x = an_element(s), pred = (x,g,s,i) -> stopping(1e-6,x,g,s,i), it = Iterationcounter())
+function aproject(s,y;x = an_element(s), pred = (x,g,s,i) -> stopping(1e-6,x,g,s,i), it = Iterationcounter(), maxiter=10000)
   if(y in s) return y end
   acg = ApproximateCG(y,s,x,pred,it)
   yp = Float64[]
-  for outer yp in acg end;
+  for outer yp in Iterators.take(acg, maxiter) end;
   return yp
 end
 

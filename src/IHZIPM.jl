@@ -56,9 +56,10 @@ struct IHZIPM{TF,TC,TX}
     ρ_proj::Float64         # Projection scaling ∈ (0,2)
     γ̄::Float64              # Inexact projection tolerance (constant γₖ = γ̄)
 
-    # Iteration counters
+    # Iteration counters and trackers
     it::Iterationcounter        # FW projection iterations
     f_evals::Iterationcounter   # F-evaluation counter
+    ls_tracker::LSTracker       # Line search backtracking tracker
 end
 
 """
@@ -108,7 +109,7 @@ function IHZIPM(F, C;
     F_counted = x -> (increment(f_counter); F(x))
 
     IHZIPM(F_counted, C, x0_actual, ε, ς, δ, σ, μ, λ_ls, ν_ls, ρ_proj, γ̄_actual,
-           Iterationcounter(), f_counter)
+           Iterationcounter(), f_counter, LSTracker())
 end
 
 # =============================================================================
@@ -120,6 +121,7 @@ end
 function Base.iterate(m::IHZIPM)
     reset(m.it)
     reset(m.f_evals)
+    reset(m.ls_tracker)
 
     x = copy(m.x0)
     x_prev = copy(x)
@@ -172,10 +174,12 @@ function Base.iterate(m::IHZIPM, state)
     # Line search: αₖ = ς·δⁱ where i satisfies clipping Armijo condition
     # -F(xₖ + αdₖ)ᵀdₖ ≥ σ·α·P[λ,ν](‖F(xₖ + αdₖ)‖)·‖dₖ‖²
     d_norm_sq = dot(d, d)
+    ls_maxiter = 100
+    ls_ok = false
+    ls_bt = 0
     α_k = m.ς
     z_k = x + α_k * d
     F_z = m.F(z_k)
-    ls_maxiter = 100
 
     for i in 0:ls_maxiter-1
         α_k = m.ς * m.δ^i
@@ -188,8 +192,15 @@ function Base.iterate(m::IHZIPM, state)
         rhs = m.σ * α_k * clip_val * d_norm_sq
 
         if lhs >= rhs
+            ls_bt = i
+            ls_ok = true
             break
         end
+        ls_bt = i
+    end
+    record(m.ls_tracker, ls_bt, α_k, ls_ok)
+    if ls_failed(m.ls_tracker)
+        return nothing
     end
 
     # Projection update
@@ -224,11 +235,12 @@ Run IHZIPM until convergence or maximum iterations.
 
 Returns: (x, k, converged)
 """
-function solve(m::IHZIPM; maxiter=1000, verbose=false, stag_window=0, stag_tol=0.99, div_factor=0.0)
+function solve(m::IHZIPM; maxiter=1000, verbose=false, stag_window=0, stag_tol=0.99, div_factor=0.0, timeout=0.0)
     x = nothing
     k = -1
     residual_history = stag_window > 0 ? Float64[] : nothing
     initial_res = NaN
+    t_start = timeout > 0 ? time() : 0.0
 
     for (i, xi) in enumerate(Iterators.take(m, maxiter))
         x = xi
@@ -242,6 +254,11 @@ function solve(m::IHZIPM; maxiter=1000, verbose=false, stag_window=0, stag_tol=0
 
         if k == 0 && !isnan(res)
             initial_res = res
+        end
+
+        if timeout > 0 && k % 10 == 0 && (time() - t_start) > timeout
+            verbose && println("Timeout at iteration $k ($(timeout)s)")
+            break
         end
 
         if div_factor > 0 && !isnan(res) && !isnan(initial_res) && initial_res > 0
