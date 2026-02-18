@@ -104,12 +104,12 @@ Available presets:
 const MISTTDFPM_PRESETS = Dict{Symbol,NamedTuple}(
     :default => (;),
     :no_inertia => (; λ=0.0),
-    :paper => (; dir_type=:AF, ls_type=:capped, p_choice=:y, η=1.0, ρ=0.5, σ=0.1, κ=1.0, λ=0.9, ξ̄=0.5, α_min=1.0, β_smooth=1.0, η₁_ls=0.001, η₂_ls=0.6),
+    :paper => (; dir_type=:AF, ls_type=:capped, p_choice=:y, η=1.0, ρ=0.5, σ=0.1, κ=1.0, λ=0.9, ξ̄=0.5, α_min=1.0, β_smooth=1.0, η₁_ls=0.001, η₂_ls=0.6, γ_proj=1.0, θ̄=0.4, θ=k->1/(k+2)),
     :tuned => (;),
     # STTDFPM's direction + line search inside MISTTDFPM's framework (inertia + inexact projection)
     :sttdfpm_like => (; dir_type=:STT, α_min=1e-10, α_max=1e30, κ=0.2, r=0.1,
         ls_type=:clipped, η=1.0, ρ=0.5, σ=0.01,
-        η₁_ls=0.001, η₂_ls=0.6, β_smooth=1.0, γ_proj=1.8),
+        η₁_ls=0.001, η₂_ls=0.6, β_smooth=1.0, γ_proj=1.8, θ̄=0.05, θ=k->0.04),
 )
 
 """
@@ -145,8 +145,9 @@ Use `preset=:paper` for original conservative paper defaults.
 - `ξ̄ = 0.102923`: ξ_k bound (AF variants only)
 - `p_choice = :y`: p_k selection: `:F_w`, `:F_w_prev`, `:d_prev`, `:y` (AF variants only)
 - `r = 0.1`: Regularization s += r·y (`:STT`, `:hybrid_spectral`, `:AF_reg`)
-- `θ̄ = 0.4`: Inexact projection bound (< 1/2)
-- `θ = k -> 1/(k+2)`: Inexact projection tolerance
+- `γ_proj = 1.5`: Projection step scaling γ ∈ (0, 2/(2θ̄+1))
+- `θ̄ = 0.15`: Inexact projection bound; must satisfy 0 < θ̄ < 1/2 and γ_proj < 2/(2θ̄+1)
+- `θ = k -> 1/7`: Inexact projection tolerance; must have θ(k) < θ̄ for all k
 
 # Examples
 ```julia
@@ -190,10 +191,10 @@ function _MISTTDFPM_inner(F, C;
     p_choice=:y,
     r=0.1,
     γ_proj=1.5,
-    θ̄=0.4,
-    θ=k -> 1 / (k + 2)
+    θ̄=0.15,
+    θ=k -> 1 / 7
 )
-    @assert 0 < γ_proj <= 2 "γ_proj must be in (0, 2]"
+    @assert 0 < γ_proj < 2 / (2θ̄ + 1) "γ_proj must satisfy γ < 2/(2θ̄+1) (got γ_proj=$γ_proj, θ̄=$θ̄, bound=$(2/(2θ̄+1)))"
     @assert 0 < θ̄ < 0.5 "θ̄ must be in (0, 1/2)"
     @assert 0 < ρ < 1 "ρ must be in (0, 1)"
     @assert dir_type ∈ DIR_TYPES "dir_type must be one of $DIR_TYPES (got :$dir_type)"

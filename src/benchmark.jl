@@ -388,13 +388,16 @@ Supports both Algorithm 1 and Algorithm 2 parameter constraints.
 """
 function validate_params(kwargs::NamedTuple)
     ρ = get(kwargs, :ρ, 0.549)
-    θ̄ = get(kwargs, :θ̄, 0.4)
+    θ̄ = get(kwargs, :θ̄, 0.15)
     α_min = get(kwargs, :α_min, 4.31)
     α_max = get(kwargs, :α_max, 10.0)
     ξ̄ = get(kwargs, :ξ̄, 0.418)
+    γ_proj = get(kwargs, :γ_proj, 1.5)
     dir_type = get(kwargs, :dir_type, :AF)
 
     ok = (0 < ρ < 1) && (0 < θ̄ < 0.5) && (α_min < α_max)
+    # Convergence constraint: γ < 2/(2θ̄+1)
+    ok = ok && (γ_proj < 2 / (2θ̄ + 1))
     if dir_type ∈ (:AF, :hybrid_spectral, :AF_reg)
         ok = ok && (0 < ξ̄ < 1) && (α_min - (1 + ξ̄)^2 / 4 > 0)
     end

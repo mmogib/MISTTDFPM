@@ -25,31 +25,32 @@ logpath, _orig_stdout, _rd, _wr, _tee_task, _logfile =
 
 const N_SAMPLES = 80
 const SEARCH_DIMS = [1000, 5000, 10000]
-const CROSS_DIMS  = [1000, 5000, 10000, 50000]
+const CROSS_DIMS = [1000, 5000, 10000, 50000]
 const MAXITER = 5000
 const RESULTS_DIR = joinpath(@__DIR__, "..", "results", "search")
 
 const DIR_TYPES_SEARCH = [:AF, :STT, :hybrid_threeterm]
-const LS_TYPES_SEARCH  = [:clipped]       # can add :capped, :blend
+const LS_TYPES_SEARCH = [:clipped]       # can add :capped, :blend
 const P_CHOICES = [:F_w, :F_w_prev, :d_prev, :y]
 
 const TOP_N = 3
 const FEVAL_PENALTY = MAXITER * 10
 
 # Fixed parameters for all configs (not searched)
-const FIXED_PARAMS = (; α_max=10.0, σ=0.1, ψ₁=1.0, ψ₂=1.0, θ̄=0.4)
+const FIXED_PARAMS = (; α_max=10.0, σ=0.1, ψ₁=1.0, ψ₂=1.0, θ̄=0.15)
 
 # --- Search parameter pools ---
 
 # Base params searched for ALL variants
 const BASE_SEARCH_PARAMS = [
-    ("eta",        :η,        0.5,   2.0),
-    ("rho",        :ρ,        0.1,   0.9),
-    ("kappa",      :κ,        0.1,   10.0),
-    ("lambda",     :λ,        0.0,   0.99),
-    ("alpha_min",  :α_min,    0.5,   5.0),
-    ("beta_smooth",:β_smooth, 0.3,   1.0),
-    ("gamma_proj", :γ_proj,   1.0,   2.0),
+    ("eta", :η, 0.5, 2.0),
+    ("rho", :ρ, 0.1, 0.9),
+    ("sigma", :σ, 0.1, 0.9),
+    ("kappa", :κ, 0.1, 10.0),
+    ("lambda", :λ, 0.0, 10.0),
+    ("alpha_min", :α_min, 0.5, 5.0),
+    ("beta_smooth", :β_smooth, 0.3, 1.0),
+    ("gamma_proj", :γ_proj, 1.0, 1.53),  # upper bound from γ < 2/(2θ̄+1) with θ̄=0.15
 ]
 
 # AF-based directions also search ξ̄
@@ -64,7 +65,7 @@ const BLEND_EXTRA = [("tau_blend", :τ_blend, 0.05, 0.95)]
 
 # Seeds: same within each (dir_type, ls_type) → fair p_choice comparison
 const VARIANT_SEEDS = let
-    d = Dict{Tuple{Symbol,Symbol}, Int}()
+    d = Dict{Tuple{Symbol,Symbol},Int}()
     s = 42
     for dt in DIR_TYPES_SEARCH, ls in LS_TYPES_SEARCH
         d[(dt, ls)] = s
@@ -149,16 +150,19 @@ function search_params_for(dir_type::Symbol, ls_type::Symbol)
     return params
 end
 
-"""Validate a parameter combination. Checks AF-specific constraint only when needed."""
+"""Validate a parameter combination. Checks AF-specific constraint and γ-θ̄ coupling."""
 function validate_search_params(kw::NamedTuple)
     ρ = get(kw, :ρ, 0.5)
-    θ̄ = get(kw, :θ̄, 0.4)
+    θ̄ = get(kw, :θ̄, 0.15)
     α_min = get(kw, :α_min, 1.0)
     α_max = get(kw, :α_max, 10.0)
     ξ̄ = get(kw, :ξ̄, 0.5)
+    γ_proj = get(kw, :γ_proj, 1.5)
     dir_type = get(kw, :dir_type, :AF)
 
     ok = (0 < ρ < 1) && (0 < θ̄ < 0.5) && (α_min < α_max)
+    # Convergence constraint: γ < 2/(2θ̄+1)
+    ok = ok && (γ_proj < 2 / (2θ̄ + 1))
     if _uses_xi_bar(dir_type)
         ok = ok && (0 < ξ̄ < 1) && (α_min - (1 + ξ̄)^2 / 4 > 0)
     end
@@ -190,16 +194,16 @@ end
 println()
 
 # Store top configs per variant for Phase 2
-top_configs_per_variant = Dict{String, Vector{SolverConfig}}()
-all_samples = Dict{String, Matrix{Float64}}()
-all_search_params = Dict{String, Vector}()
+top_configs_per_variant = Dict{String,Vector{SolverConfig}}()
+all_samples = Dict{String,Matrix{Float64}}()
+all_search_params = Dict{String,Vector}()
 
 for dt in DIR_TYPES_SEARCH
     for ls in LS_TYPES_SEARCH
         sparams = search_params_for(dt, ls)
         param_labels = [s[1] for s in sparams]
-        param_syms   = [s[2] for s in sparams]
-        ranges       = [(s[3], s[4]) for s in sparams]
+        param_syms = [s[2] for s in sparams]
+        ranges = [(s[3], s[4]) for s in sparams]
 
         seed = VARIANT_SEEDS[(dt, ls)]
 
@@ -218,7 +222,7 @@ for dt in DIR_TYPES_SEARCH
         samples = latin_hypercube(N_SAMPLES, ranges; seed=seed)
 
         # Save LHS samples to CSV for reproducibility
-        samples_df = DataFrame(sample = 1:N_SAMPLES)
+        samples_df = DataFrame(sample=1:N_SAMPLES)
         for (j, label) in enumerate(param_labels)
             samples_df[!, label] = samples[:, j]
         end
@@ -406,7 +410,7 @@ if startswith(best.config, "LHS_")
         for (j, (label, sym, _, _)) in enumerate(sparams)
             println("  $sym = $(@sprintf("%.6g", samples[best_idx, j]))")
         end
-        println("  # Fixed: α_max=10.0, σ=0.1, ψ₁=ψ₂=1.0, θ̄=0.4")
+        println("  # Fixed: α_max=10.0, σ=0.1, ψ₁=ψ₂=1.0, θ̄=0.15")
     end
 end
 

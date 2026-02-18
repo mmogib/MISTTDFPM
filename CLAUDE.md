@@ -26,18 +26,13 @@ jcode/
 │   ├── problems.jl             # Test problems + TriangleSet type
 │   └── benchmark.jl            # Multi-solver benchmarking (runner, LHS, logging)
 ├── scripts/            # Test and experiment scripts
-│   ├── test_projection.jl      # Test conditionalGradient.jl
 │   ├── 01_smoke_test.jl            # Quick verification of all algorithms
-│   ├── 02_test_projection.jl       # Test inexact projection
-│   ├── 03_validate_algorithm.jl    # Comprehensive algorithm validation
 │   ├── 10_sensitivity_analysis.jl  # OAT parameter sensitivity sweeps (numeric + categorical)
 │   ├── 20_parameter_search.jl      # Two-phase LHS parameter search (all variants)
-│   ├── 30_performance_profiles.jl  # Dolan-Moré profiles (MISTTDFPM configs only)
-│   ├── 35_preset_profiles.jl       # Preset comparison profiles
-│   ├── 40_comparison_profiles.jl   # Dolan-Moré profiles (ours vs reference algorithms)
 │   ├── 50_experiment1.jl           # Experiment 1: large-scale comparison (paper)
-│   └── 55_experiment2_general.jl   # Experiment 2: general constraints (BallBox, BoxLinear)
-└── oldcode/            # Reference code from previous projects
+│   ├── 55_experiment2_general.jl   # Experiment 2: general constraints (BallBox, BoxLinear)
+│   └── 60_traffic_application.jl   # Traffic assignment application (paper)
+└── oldcode/            # Retired scripts and reference code
 ```
 
 ## Important Rules
@@ -142,9 +137,9 @@ User kwargs always override the preset: `MISTTDFPM(F, C; preset=:paper, λ=0.5)`
 | `κ` | `6.384228` | Parameter for $\mu_k$ |
 | `ξ̄` | `0.102923` | Adaptive parameter bound $\in (0,1)$ |
 | `p_choice` | `:y` | Direction $p_k$ choice: `:F_w`, `:F_w_prev`, `:d_prev`, or `:y` |
-| `γ_proj` | `1.0` | Projection step scaling $\gamma \in (0, 2]$ |
-| `θ̄` | `0.4` | Inexact projection bound (must be $< 1/2$) |
-| `θ` | `k -> 1/(k+2)` | Inexact projection tolerance |
+| `γ_proj` | `1.5` | Projection step scaling; must satisfy $\gamma < 2/(2\bar{\vartheta}+1)$ |
+| `θ̄` | `0.15` | Inexact projection bound; must satisfy $0 < \bar{\vartheta} < 1/2$ and $\gamma < 2/(2\bar{\vartheta}+1)$ |
+| `θ` | `k -> 1/7` | Inexact projection tolerance; must have $\vartheta_k < \bar{\vartheta}$ for all $k$ |
 
 ### Line Search Types
 
@@ -257,29 +252,19 @@ Script-only (added via `using` in each script):
 
 ## Running Scripts
 
-From the `jcode/` folder, run in order:
+From the `jcode/` folder:
 ```bash
-# Stage 0: Verification
+# Verification
 julia --project=. scripts/01_smoke_test.jl            # Quick check all algorithms
-julia --project=. scripts/02_test_projection.jl       # Test inexact projection
-julia --project=. scripts/03_validate_algorithm.jl    # Comprehensive validation
 
-# Stage 1: Exploration
-julia --project=. scripts/10_sensitivity_analysis.jl  # Parameter sensitivity
-
-# Stage 2: Tuning
+# Analysis & tuning
+julia --project=. scripts/10_sensitivity_analysis.jl  # OAT sweeps + joint γ-θ̄ grid
 julia --project=. scripts/20_parameter_search.jl      # Two-phase LHS parameter search
 
-# Stage 3: Internal comparison
-julia --project=. scripts/30_performance_profiles.jl  # MISTTDFPM config profiles
-julia --project=. scripts/35_preset_profiles.jl       # Preset comparison profiles
-
-# Stage 4: Final comparison
-julia --project=. scripts/40_comparison_profiles.jl   # Our algorithm vs references
-
-# Stage 5: Paper experiments
+# Paper experiments
 julia --project=. scripts/50_experiment1.jl           # Experiment 1: large-scale comparison
 julia --project=. scripts/55_experiment2_general.jl   # Experiment 2: general constraints
+julia --project=. scripts/60_traffic_application.jl   # Traffic assignment application
 ```
 
 ## Connection to Paper

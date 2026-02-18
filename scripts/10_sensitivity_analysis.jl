@@ -1,18 +1,16 @@
 # sensitivity_analysis.jl
-# One-at-a-time (OAT) parameter sensitivity analysis for MISTTDFPM
+# Comprehensive parameter sensitivity analysis for MISTTDFPM
 #
-# For each key parameter, vary it across a range while holding all others
-# at defaults.  Measures: iteration count, FW projection calls, convergence.
-#
-# Supports numeric, categorical, and conditional sweeps (parameters that
-# require a base configuration, e.g. η₁_ls requires ls_type=:clipped).
+# Part 1: One-at-a-time (OAT) sweeps for each parameter
+# Part 2: θ_k projection tolerance sweep (coupled θ̄ and θ)
+# Part 3: Joint γ-θ̄ grid (convergence constraint: γ < 2/(2θ̄+1))
+#         Tests fixed and decaying θ_k schedules per (γ, θ̄) pair
 #
 # Run from jcode/:
 #   julia --project=. scripts/10_sensitivity_analysis.jl
 
 include("../src/includes.jl")
 using Plots
-
 
 # =============================================================================
 # Logging
@@ -29,8 +27,15 @@ const DIMENSIONS = [10, 100, 1000]
 const MAXITER = 500
 const RESULTS_DIR = joinpath(@__DIR__, "..", "results", "sensitivity")
 
-# Parameter sweeps: (ASCII label, Unicode kwarg symbol, values, base_kwargs)
+# Feasibility bound: max θ̄ for a given γ
+max_theta_bar(γ) = 1/γ - 0.5
+
+# =============================================================================
+# Part 1: OAT parameter sweeps
+# =============================================================================
+# (ASCII label, Unicode kwarg symbol, values, base_kwargs)
 # base_kwargs are applied alongside the swept value (for conditional sweeps).
+
 const PARAM_SWEEPS = [
     # --- Core parameters ---
     ("lambda",    :λ,     [0.0, 0.1, 0.3, 0.5, 0.7, 0.9, 0.99], (;)),
@@ -41,20 +46,19 @@ const PARAM_SWEEPS = [
     ("alpha_max", :α_max, [1.0, 5.0, 10.0, 50.0, 100.0],        (;)),
     ("kappa",     :κ,     [0.1, 0.5, 1.0, 5.0, 10.0],            (;)),
     ("xi_bar",    :ξ̄,     [0.05, 0.1, 0.3, 0.5, 0.7],            (;)),
-    ("theta_bar", :θ̄,     [0.05, 0.1, 0.2, 0.3, 0.4, 0.49],     (;)),
+    ("gamma_proj",:γ_proj, [1.0, 1.1, 1.2, 1.3, 1.4, 1.5],      (;)),
     ("psi1",      :ψ₁,    [0.1, 0.5, 1.0, 2.0, 5.0],            (;)),
     ("psi2",      :ψ₂,    [0.1, 0.5, 1.0, 2.0, 5.0],            (;)),
     # --- Direction choice (categorical) ---
     ("p_choice",  :p_choice, [:F_w, :F_w_prev, :d_prev, :y],     (;)),
     # --- Line search type (categorical; η=1.0 for fair comparison) ---
-    # LS I–VII from Ibrahim, Alshahrani & Al-Homidan (JOTA 2026) + legacy :bounded
     ("ls_type",   :ls_type,  [:constant, :residual, :normalized, :blend, :capped, :clipped, :adaptive],  (; η=1.0)),
     # --- Clipped-mode line search parameters (conditional on ls_type=:clipped) ---
     ("eta1_ls",   :η₁_ls, [0.0001, 0.001, 0.01, 0.1],           (; ls_type=:clipped, η=1.0)),
     ("eta2_ls",   :η₂_ls, [0.1, 0.3, 0.6, 0.9],                 (; ls_type=:clipped, η=1.0)),
     # --- Blend-mode blending parameter (conditional on ls_type=:blend) ---
     ("tau_blend", :τ_blend, [0.1, 0.3, 0.5, 0.7, 0.9],           (; ls_type=:blend, η=1.0)),
-    # --- EMA smoothing of γ_k (conditional on ls_type=:clipped for tuned base) ---
+    # --- EMA smoothing of γ_k ---
     ("beta_smooth_clipped", :β_smooth, [0.3, 0.5, 0.7, 0.8, 0.9, 1.0],  (; ls_type=:clipped, η=1.0)),
     ("beta_smooth_capped",  :β_smooth, [0.3, 0.5, 0.7, 0.8, 0.9, 1.0],  (; ls_type=:capped, η=1.0)),
     # --- Direction type (categorical) ---
@@ -77,11 +81,11 @@ end
 println()
 
 # =============================================================================
-# Run sweeps
+# Run Part 1: OAT sweeps
 # =============================================================================
 
 println("="^70)
-println("SENSITIVITY ANALYSIS")
+println("PART 1: OAT PARAMETER SWEEPS")
 println("="^70)
 
 all_results = DataFrame()
@@ -100,20 +104,45 @@ for (label, kwsym, values, base_kw) in PARAM_SWEEPS
 end
 
 # =============================================================================
-# Save raw results
+# Run Part 2: θ_k projection tolerance sweep
+# =============================================================================
+# θ̄ is a theoretical bound, θ(k) is the actual tolerance used by the FW solver.
+# We sweep θ_k (constant) and set θ̄ = θ_k / 0.9 to keep both consistent.
+# Use γ_proj=1.0 so all θ̄ < 0.5 are feasible.
+
+println("\n--- Sweeping theta_k (projection tolerance) ---")
+
+theta_k_values = [0.01, 0.05, 0.1, 0.143, 0.2, 0.3, 0.4]
+theta_k_configs = SolverConfig[]
+for θ_k in theta_k_values
+    θ̄_val = min(0.49, θ_k / 0.9)
+    let tv = θ_k, tb = θ̄_val
+        push!(theta_k_configs, SolverConfig(
+            "theta_k=$tv",
+            (; γ_proj=1.0, θ̄=tb, θ=k -> tv)
+        ))
+    end
+end
+
+df_tk = run_benchmark(theta_k_configs, problems_by_dim; maxiter=MAXITER)
+df_tk.parameter .= "theta_k"
+df_tk.param_value .= [split(r, "="; limit=2)[2] for r in df_tk.config]
+append!(all_results, df_tk)
+
+# =============================================================================
+# Save Part 1+2 results
 # =============================================================================
 
 save_results(all_results, RESULTS_DIR, "sensitivity_raw")
 
 # =============================================================================
-# Compute summary statistics
+# Part 1+2 Summary
 # =============================================================================
 
 println("\n" * "="^70)
-println("SUMMARY")
+println("SUMMARY: OAT SWEEPS")
 println("="^70)
 
-# Filter out errors and aggregate per (parameter, value)
 df_ok = filter(r -> !r.error, all_results)
 
 sensitivity_summary = combine(
@@ -125,7 +154,6 @@ sensitivity_summary = combine(
 
 save_results(sensitivity_summary, RESULTS_DIR, "sensitivity_summary")
 
-# Print summary table per parameter
 for label in unique(sensitivity_summary.parameter)
     df_p = filter(:parameter => ==(label), sensitivity_summary)
     sort!(df_p, :param_value)
@@ -141,10 +169,7 @@ for label in unique(sensitivity_summary.parameter)
     end
 end
 
-# =============================================================================
 # Parameter importance ranking
-# =============================================================================
-
 println("\n" * "="^70)
 println("PARAMETER IMPORTANCE (by iteration count range)")
 println("="^70)
@@ -168,17 +193,16 @@ end
 save_results(importance, RESULTS_DIR, "sensitivity_importance")
 
 # =============================================================================
-# Plots
+# Part 1+2 Plots
 # =============================================================================
 
-println("\nGenerating plots...")
+println("\nGenerating OAT plots...")
 mkpath(RESULTS_DIR)
 
 for label in unique(sensitivity_summary.parameter)
     df_p = filter(:parameter => ==(label), sensitivity_summary)
     sort!(df_p, :param_value)
 
-    # Try numeric line plot; fall back to bar chart for categorical params
     numeric_vals = tryparse.(Float64, df_p.param_value)
     if all(!isnothing, numeric_vals)
         p = plot(
@@ -198,7 +222,6 @@ for label in unique(sensitivity_summary.parameter)
     savefig(p, joinpath(RESULTS_DIR, "sensitivity_$(label).pdf"))
 end
 
-# Importance bar chart
 p_imp = bar(
     importance.parameter, importance.iter_range;
     xlabel="Parameter", ylabel="Iteration Count Range",
@@ -207,7 +230,326 @@ p_imp = bar(
 )
 savefig(p_imp, joinpath(RESULTS_DIR, "sensitivity_importance.pdf"))
 
-println("Plots saved to: $RESULTS_DIR")
+# =============================================================================
+# Part 3: Joint γ-θ̄ grid
+# =============================================================================
+# Convergence requires γ < 2/(2θ̄+1). For each γ value, test θ̄ at
+# fractions of the feasibility bound. Two θ_k schedules per pair:
+#   Fixed: θ_k = 0.9·θ̄   Decay: θ_k = 0.9·θ̄/(k+1)
+
+const GAMMA_VALUES = [1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.8]
+const THETA_FRACTIONS = [0.2, 0.5, 0.8, 0.95]
+const THETA_SAFETY = 0.9
+
+println("\n" * "="^70)
+println("PART 3: JOINT γ-θ̄ SENSITIVITY")
+println("="^70)
+println("\nConvergence constraint: γ < 2/(2θ̄ + 1)")
+println()
+
+println("Feasibility bounds:")
+println("  ", rpad("γ", 8), rpad("max θ̄", 12), "θ̄ values tested")
+println("  ", "-"^60)
+
+joint_configs = SolverConfig[]
+
+for γ in GAMMA_VALUES
+    θ̄_max = max_theta_bar(γ)
+    if θ̄_max <= 0.005
+        println("  ", rpad(γ, 8), rpad(@sprintf("%.4f", θ̄_max), 12), "(skipped)")
+        continue
+    end
+
+    θ̄_vals = Float64[]
+    for frac in THETA_FRACTIONS
+        θ̄_candidate = frac * θ̄_max
+        if θ̄_candidate >= 0.005
+            push!(θ̄_vals, round(θ̄_candidate; digits=4))
+        end
+    end
+
+    println("  ", rpad(γ, 8), rpad(@sprintf("%.4f", θ̄_max), 12),
+            join([@sprintf("%.4f", v) for v in θ̄_vals], ", "))
+
+    for θ̄ in θ̄_vals
+        θ_fixed_val = THETA_SAFETY * θ̄
+
+        let θ̄_cap = θ̄, θ_val = θ_fixed_val
+            push!(joint_configs, SolverConfig(
+                "γ=$(γ)_θ̄=$(θ̄)_fixed",
+                (; γ_proj=γ, θ̄=θ̄_cap, θ=k -> θ_val)
+            ))
+        end
+
+        let θ̄_cap = θ̄, θ_init = θ_fixed_val
+            push!(joint_configs, SolverConfig(
+                "γ=$(γ)_θ̄=$(θ̄)_decay",
+                (; γ_proj=γ, θ̄=θ̄_cap, θ=k -> θ_init / (k + 1))
+            ))
+        end
+    end
+end
+
+println("\nTotal joint configs: $(length(joint_configs))")
+
+# Also add θ_k tolerance sweep at representative γ values
+const THETA_K_SWEEP_GAMMAS = [1.0, 1.3, 1.5]
+
+theta_k_sweep_configs = SolverConfig[]
+for γ in THETA_K_SWEEP_GAMMAS
+    θ̄_max = max_theta_bar(γ)
+    θ_k_vals = filter(v -> v < θ̄_max * THETA_SAFETY,
+        [0.001, 0.005, 0.01, 0.02, 0.05, 0.1, 0.15, 0.2, 0.3, 0.4])
+
+    println("  γ=$γ θ_k sweep: $(round.(θ_k_vals; digits=4))")
+
+    for θ_k in θ_k_vals
+        θ̄_val = min(θ̄_max * 0.99, θ_k / THETA_SAFETY)
+        let γ_val = γ, θ̄_cap = θ̄_val, θ_val = θ_k
+            push!(theta_k_sweep_configs, SolverConfig(
+                "γ=$(γ)_θk=$(round(θ_k; digits=4))",
+                (; γ_proj=γ_val, θ̄=θ̄_cap, θ=k -> θ_val)
+            ))
+        end
+    end
+end
+
+println("Total θ_k sweep configs: $(length(theta_k_sweep_configs))")
+
+# --- Run joint grid ---
+println("\nRunning joint γ-θ̄ grid...")
+df_joint = run_benchmark(joint_configs, problems_by_dim; maxiter=MAXITER)
+
+df_joint.gamma = [parse(Float64, match(r"γ=([0-9.]+)", r).captures[1]) for r in df_joint.config]
+df_joint.theta_bar = [parse(Float64, match(r"θ̄=([0-9.]+)", r).captures[1]) for r in df_joint.config]
+df_joint.schedule = [occursin("_fixed", r) ? "fixed" : "decay" for r in df_joint.config]
+
+# --- Run θ_k sweep ---
+println("\nRunning θ_k tolerance sweep...")
+df_theta_k_sweep = run_benchmark(theta_k_sweep_configs, problems_by_dim; maxiter=MAXITER)
+
+df_theta_k_sweep.gamma = [parse(Float64, match(r"γ=([0-9.]+)", r).captures[1]) for r in df_theta_k_sweep.config]
+df_theta_k_sweep.theta_k_val = [parse(Float64, match(r"θk=([0-9.]+)", r).captures[1]) for r in df_theta_k_sweep.config]
+
+# Save
+save_results(df_joint, RESULTS_DIR, "gamma_theta_joint_raw")
+save_results(df_theta_k_sweep, RESULTS_DIR, "gamma_theta_k_sweep_raw")
+
+# =============================================================================
+# Part 3 Summary: Joint γ-θ̄ grid
+# =============================================================================
+
+println("\n" * "="^70)
+println("SUMMARY: JOINT γ-θ̄ GRID")
+println("="^70)
+
+df_j_ok = filter(r -> !r.error, df_joint)
+
+joint_summary = combine(
+    groupby(df_j_ok, [:gamma, :theta_bar, :schedule]),
+    :iterations => (x -> mean(x[x.>=0])) => :mean_iters,
+    :converged => mean => :conv_rate,
+    :fw_iters => (x -> mean(x[x.>=0])) => :mean_fw,
+    :cpu_time => mean => :mean_cpu,
+    :f_evals => (x -> mean(x[x.>=0])) => :mean_fev,
+)
+sort!(joint_summary, [:gamma, :theta_bar, :schedule])
+
+save_results(joint_summary, RESULTS_DIR, "gamma_theta_joint_summary")
+
+for sched in ["fixed", "decay"]
+    df_s = filter(:schedule => ==(sched), joint_summary)
+    println("\n  Schedule: $sched θ_k")
+    println("  ", rpad("γ", 6), rpad("θ̄", 8), rpad("MeanIter", 10),
+            rpad("ConvRate", 10), rpad("MeanFW", 10), rpad("MeanCPU", 10), "MeanFev")
+    println("  ", "-"^64)
+    for row in eachrow(df_s)
+        println("  ",
+            rpad(row.gamma, 6),
+            rpad(@sprintf("%.4f", row.theta_bar), 8),
+            rpad(@sprintf("%.1f", row.mean_iters), 10),
+            rpad(@sprintf("%.3f", row.conv_rate), 10),
+            rpad(@sprintf("%.1f", row.mean_fw), 10),
+            rpad(@sprintf("%.3f", row.mean_cpu), 10),
+            @sprintf("%.1f", row.mean_fev))
+    end
+end
+
+# =============================================================================
+# Part 3 Summary: θ_k tolerance sweep
+# =============================================================================
+
+println("\n" * "="^70)
+println("SUMMARY: θ_k TOLERANCE SWEEP")
+println("="^70)
+
+df_t_ok = filter(r -> !r.error, df_theta_k_sweep)
+
+theta_k_sweep_summary = combine(
+    groupby(df_t_ok, [:gamma, :theta_k_val]),
+    :iterations => (x -> mean(x[x.>=0])) => :mean_iters,
+    :converged => mean => :conv_rate,
+    :fw_iters => (x -> mean(x[x.>=0])) => :mean_fw,
+    :cpu_time => mean => :mean_cpu,
+)
+sort!(theta_k_sweep_summary, [:gamma, :theta_k_val])
+
+save_results(theta_k_sweep_summary, RESULTS_DIR, "gamma_theta_k_sweep_summary")
+
+for γ in THETA_K_SWEEP_GAMMAS
+    df_g = filter(:gamma => ==(γ), theta_k_sweep_summary)
+    println("\n  γ = $γ (max θ̄ = $(round(max_theta_bar(γ); digits=4)))")
+    println("  ", rpad("θ_k", 10), rpad("MeanIter", 10), rpad("ConvRate", 10),
+            rpad("MeanFW", 10), "MeanCPU")
+    println("  ", "-"^50)
+    for row in eachrow(df_g)
+        println("  ",
+            rpad(@sprintf("%.4f", row.theta_k_val), 10),
+            rpad(@sprintf("%.1f", row.mean_iters), 10),
+            rpad(@sprintf("%.3f", row.conv_rate), 10),
+            rpad(@sprintf("%.1f", row.mean_fw), 10),
+            @sprintf("%.3f", row.mean_cpu))
+    end
+end
+
+# =============================================================================
+# Optimal configurations
+# =============================================================================
+
+println("\n" * "="^70)
+println("OPTIMAL (γ, θ̄) CONFIGURATIONS")
+println("="^70)
+
+if nrow(joint_summary) > 0
+    ranked = sort(joint_summary, [:conv_rate, :mean_iters], rev=[true, false])
+    println("\n  Top 10 by convergence rate (then iterations):")
+    println("  ", rpad("γ", 6), rpad("θ̄", 8), rpad("Sched", 8),
+            rpad("ConvRate", 10), rpad("MeanIter", 10), rpad("MeanFW", 10), "MeanCPU")
+    println("  ", "-"^62)
+    for row in eachrow(first(ranked, 10))
+        println("  ",
+            rpad(row.gamma, 6),
+            rpad(@sprintf("%.4f", row.theta_bar), 8),
+            rpad(row.schedule, 8),
+            rpad(@sprintf("%.3f", row.conv_rate), 10),
+            rpad(@sprintf("%.1f", row.mean_iters), 10),
+            rpad(@sprintf("%.1f", row.mean_fw), 10),
+            @sprintf("%.3f", row.mean_cpu))
+    end
+
+    good = filter(:conv_rate => >=(0.5), ranked)
+    if nrow(good) > 0
+        cpu_ranked = sort(good, :mean_cpu)
+        println("\n  Top 5 by CPU time (among conv_rate >= 0.5):")
+        println("  ", rpad("γ", 6), rpad("θ̄", 8), rpad("Sched", 8),
+                rpad("ConvRate", 10), rpad("MeanIter", 10), rpad("MeanFW", 10), "MeanCPU")
+        println("  ", "-"^62)
+        for row in eachrow(first(cpu_ranked, 5))
+            println("  ",
+                rpad(row.gamma, 6),
+                rpad(@sprintf("%.4f", row.theta_bar), 8),
+                rpad(row.schedule, 8),
+                rpad(@sprintf("%.3f", row.conv_rate), 10),
+                rpad(@sprintf("%.1f", row.mean_iters), 10),
+                rpad(@sprintf("%.1f", row.mean_fw), 10),
+                @sprintf("%.3f", row.mean_cpu))
+        end
+    end
+end
+
+# =============================================================================
+# Part 3 Plots
+# =============================================================================
+
+println("\nGenerating joint γ-θ̄ plots...")
+
+# Heatmaps (γ vs θ̄) per schedule
+for sched in ["fixed", "decay"]
+    df_s = filter(:schedule => ==(sched), joint_summary)
+    nrow(df_s) == 0 && continue
+
+    θ̄_line = range(0, 0.5; length=100)
+    γ_line = [2 / (2θ + 1) for θ in θ̄_line]
+
+    for (metric, col, title_suffix, clims_arg) in [
+        ("iters", :mean_iters, "Mean Iterations", (0, maximum(df_s.mean_iters))),
+        ("conv",  :conv_rate,  "Convergence Rate", (0, 1)),
+        ("cpu",   :mean_cpu,   "Mean CPU Time (s)", nothing),
+    ]
+        p = plot(; xlabel="θ̄", ylabel="γ", title="$title_suffix ($sched θ_k)")
+
+        kw = clims_arg === nothing ? () : (; clims=clims_arg)
+        for row in eachrow(df_s)
+            scatter!(p, [row.theta_bar], [row.gamma];
+                marker_z=[row[col]], markersize=12, markershape=:circle,
+                color=:viridis, label=false, kw...)
+        end
+
+        plot!(p, θ̄_line, γ_line; label="γ = 2/(2θ̄+1)", color=:red, linewidth=2, linestyle=:dash)
+        savefig(p, joinpath(RESULTS_DIR, "heatmap_$(metric)_$(sched).pdf"))
+    end
+end
+
+# θ_k tolerance sweep curves
+for γ in THETA_K_SWEEP_GAMMAS
+    df_g = filter(:gamma => ==(γ), theta_k_sweep_summary)
+    nrow(df_g) == 0 && continue
+    sort!(df_g, :theta_k_val)
+
+    p = plot(df_g.theta_k_val, df_g.mean_iters;
+        xlabel="θ_k (constant tolerance)", ylabel="Mean Iterations",
+        title="Projection Tolerance Sweep (γ=$γ)",
+        marker=:circle, linewidth=2, label="Iterations",
+        legend=:topleft)
+
+    p_fw = twinx(p)
+    plot!(p_fw, df_g.theta_k_val, df_g.mean_fw;
+        ylabel="Mean FW Iterations", marker=:square, linewidth=2,
+        label="FW iters", color=:red, linestyle=:dash, legend=:topright)
+
+    savefig(p, joinpath(RESULTS_DIR, "theta_k_sweep_gamma_$(γ).pdf"))
+end
+
+# γ sweep at different θ̄ fractions
+df_fixed = filter(:schedule => ==("fixed"), joint_summary)
+if nrow(df_fixed) > 0
+    p = plot(; xlabel="γ", ylabel="Mean Iterations",
+             title="Effect of γ at different θ̄ levels (fixed θ_k)",
+             legend=:topleft)
+
+    for frac in THETA_FRACTIONS
+        df_frac = DataFrame()
+        for γ in GAMMA_VALUES
+            θ̄_target = round(frac * max_theta_bar(γ); digits=4)
+            rows = filter(r -> r.gamma == γ && abs(r.theta_bar - θ̄_target) < 0.001, df_fixed)
+            append!(df_frac, rows)
+        end
+        if nrow(df_frac) > 0
+            sort!(df_frac, :gamma)
+            plot!(p, df_frac.gamma, df_frac.mean_iters;
+                marker=:circle, linewidth=2, label="θ̄/θ̄_max ≈ $frac")
+        end
+    end
+
+    savefig(p, joinpath(RESULTS_DIR, "gamma_sweep_by_theta_fraction.pdf"))
+end
+
+# Fixed vs decay comparison
+if nrow(joint_summary) > 0
+    p = plot(; xlabel="Config index", ylabel="Mean Iterations",
+             title="Fixed vs Decay θ_k Schedule",
+             legend=:topleft)
+
+    for sched in ["fixed", "decay"]
+        df_s = filter(:schedule => ==(sched), joint_summary)
+        sort!(df_s, [:gamma, :theta_bar])
+        plot!(p, 1:nrow(df_s), df_s.mean_iters;
+            marker=:circle, linewidth=2, label=sched)
+    end
+    savefig(p, joinpath(RESULTS_DIR, "fixed_vs_decay_comparison.pdf"))
+end
+
+println("All plots saved to: $RESULTS_DIR")
 
 # =============================================================================
 # Close logging

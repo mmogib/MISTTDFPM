@@ -37,14 +37,16 @@ logpath, _orig_stdout, _rd, _wr, _tee_task, _logfile =
 # Configuration
 # =============================================================================
 
-const DIMENSIONS = [1_000, 10_000, 50_000, 100_000]
+const DIMENSIONS = [1_000, 10_000]
 const MAXITER = 5000
 const RESULTS_DIR = joinpath(@__DIR__, "..", "results", "experiment1")
 
 # Solver configurations (6 solvers)
 const CONFIGS = [
     # Our algorithm (tuned defaults, γ_proj=1.5)
-    SolverConfig("MISTTDFPM", (;), MISTTDFPM),
+    SolverConfig("MISTTDFPM1", (;), MISTTDFPM),
+    SolverConfig("MISTTDFPM2", (; γ_proj=1.8, θ̄=0.05, θ=k->0.04), MISTTDFPM),
+    SolverConfig("MISTTDFPM3", (; γ_proj=1.3, θ̄=0.25, θ=k->0.2), MISTTDFPM),
 
     # Reference algorithms
     # SolverConfig("IHZIPM", (;), IHZIPM),
