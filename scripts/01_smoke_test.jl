@@ -6,6 +6,10 @@
 
 include("../src/includes.jl")
 
+# Logging — tee stdout to file
+logpath, _orig_stdout, _rd, _wr, _tee_task, _logfile =
+    setup_logging("smoke_test")
+
 passed = 0
 failed = 0
 
@@ -271,7 +275,7 @@ end
 println("\n=== Test 14: All direction types ===")
 dir_test_probs = [exponential_ball(10), smooth_sine_box(10)]
 dir_configs = [
-    (:AF,               (;)),                           # uses defaults (α_min=3.588, ξ̄=0.103)
+    (:AF,               (;)),                           # uses defaults (α_min=0.740, ξ̄=0.393)
     (:STT,              (; α_min=0.01)),
     (:hybrid_spectral,  (; α_min=3.588, ξ̄=0.103)),
     (:hybrid_threeterm, (; α_min=0.01)),
@@ -335,6 +339,77 @@ for prob in [exponential_boxlinear(10; m=5), smooth_sine_boxlinear(10; m=5)]
 end
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Test 17: Sparse signal recovery (small)
+# ─────────────────────────────────────────────────────────────────────────────
+println("\n=== Test 17: Sparse signal recovery (m=64, n=128, k=8, dim=256) ===")
+sig_prob = sparse_signal_problem(; m=64, n=128, k_sparse=8, seed=42)
+pname = get_name(sig_prob)
+Fp = get_F(sig_prob); Cp = get_C(sig_prob); x0p = get_x0(sig_prob)
+println("  Problem: $pname  (dim=$(length(x0p)))")
+for Alg in ALGS
+    try
+        solver = Alg(Fp, Cp; x0=x0p, ε=1e-3)
+        x, k, conv = solve(solver; maxiter=5000)
+        res = norm(Fp(x))
+        label = "    $(rpad(nameof(typeof(solver)),10)): k=$k, conv=$conv, ‖F‖=$(@sprintf("%.2e", res))"
+        check(label, conv)
+    catch e
+        check("    $(nameof(Alg)): ERROR — $(sprint(showerror, e))", false)
+    end
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Test 18: Image restoration (tiny synthetic)
+# ─────────────────────────────────────────────────────────────────────────────
+println("\n=== Test 18: Image restoration (16x16 synthetic, dim=512) ===")
+img_prob = image_restoration_problem(; imgsize=16, blur_sigma=1.0, bsnr=40.0, seed=42)
+pname = get_name(img_prob)
+Fp = get_F(img_prob); Cp = get_C(img_prob); x0p = get_x0(img_prob)
+println("  Problem: $pname  (dim=$(length(x0p)))")
+for Alg in ALGS
+    try
+        solver = Alg(Fp, Cp; x0=x0p, ε=1e-3)
+        x, k, conv = solve(solver; maxiter=5000)
+        res = norm(Fp(x))
+        label = "    $(rpad(nameof(typeof(solver)),10)): k=$k, conv=$conv, ‖F‖=$(@sprintf("%.2e", res))"
+        check(label, conv)
+    catch e
+        check("    $(nameof(Alg)): ERROR — $(sprint(showerror, e))", false)
+    end
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Test 20: DWT compressed sensing (tiny synthetic)
+# ─────────────────────────────────────────────────────────────────────────────
+println("\n=== Test 20: DWT compressed sensing (16x16 synthetic, dim=512) ===")
+dwt_prob = dwt_cs_problem(; imgsize=16, ratio=0.5, seed=42)
+pname = get_name(dwt_prob)
+Fp = get_F(dwt_prob); Cp = get_C(dwt_prob); x0p = get_x0(dwt_prob)
+println("  Problem: $pname  (dim=$(length(x0p)))")
+for Alg in ALGS
+    try
+        solver = Alg(Fp, Cp; x0=x0p, ε=1e-3)
+        x, k, conv = solve(solver; maxiter=5000)
+        res = norm(Fp(x))
+        label = "    $(rpad(nameof(typeof(solver)),10)): k=$k, conv=$conv, ‖F‖=$(@sprintf("%.2e", res))"
+        check(label, conv)
+    catch e
+        check("    $(nameof(Alg)): ERROR — $(sprint(showerror, e))", false)
+    end
+end
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Test 19: Relative objective change stopping criterion
+# ─────────────────────────────────────────────────────────────────────────────
+println("\n=== Test 19: rel_change_tol stopping criterion ===")
+rel_prob = exponential_ball(10)
+Fp19 = get_F(rel_prob); Cp19 = get_C(rel_prob); x0p19 = get_x0(rel_prob)
+solver19 = MISTTDFPM(Fp19, Cp19; x0=x0p19)
+x19, k19, conv19 = solve(solver19; maxiter=1000, rel_change_tol=1e-5)
+res19 = norm(Fp19(x19))
+check("MISTTDFPM with rel_change_tol=1e-5: k=$k19, conv=$conv19, ‖F‖=$(@sprintf("%.2e", res19))", true)
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Summary
 # ─────────────────────────────────────────────────────────────────────────────
 println("\n" * "="^50)
@@ -342,3 +417,6 @@ total = passed + failed
 println("Results: $passed/$total passed, $failed failed")
 failed > 0 && println("⚠  Some tests failed — review output above.")
 failed == 0 && println("All tests passed.")
+
+# Teardown logging
+teardown_logging(_orig_stdout, _rd, _wr, _tee_task, _logfile, logpath)

@@ -491,18 +491,24 @@ Run STTDFPM or ISTTDFPM until convergence or maximum iterations.
 
 Returns: (x, k, converged)
 """
-function solve(m::STTDFPMTypes; maxiter=1000, verbose=false, stag_window=0, stag_tol=0.99, div_factor=0.0, timeout=0.0)
+function solve(m::STTDFPMTypes; maxiter=1000, verbose=false, stag_window=0, stag_tol=0.99, div_factor=0.0, timeout=0.0, rel_change_tol=0.0, track_residuals=false)
     x = nothing
     k = -1
     residual_history = stag_window > 0 ? Float64[] : nothing
+    tracked_residuals = track_residuals ? Float64[] : nothing
     initial_res = NaN
+    prev_obj = NaN
     t_start = timeout > 0 ? time() : 0.0
 
     for (i, xi) in enumerate(Iterators.take(m, maxiter))
         x = xi
         k = i - 1
 
-        res = (stag_window > 0 || div_factor > 0 || verbose) ? norm(m.F(x)) : NaN
+        res = (stag_window > 0 || div_factor > 0 || rel_change_tol > 0 || verbose || track_residuals) ? norm(m.F(x)) : NaN
+
+        if track_residuals
+            push!(tracked_residuals, res)
+        end
 
         if verbose && (k % 100 == 0 || k <= 10)
             println("Iteration $k: ‖F(x)‖ = $res")
@@ -522,6 +528,16 @@ function solve(m::STTDFPMTypes; maxiter=1000, verbose=false, stag_window=0, stag
                 verbose && println("Diverged at iteration $k: ‖F(x)‖ = $res > $(div_factor) × $initial_res")
                 break
             end
+        end
+
+        # Relative objective change check
+        if rel_change_tol > 0 && !isnan(res)
+            obj = 0.5 * res^2
+            if !isnan(prev_obj) && prev_obj > 0 && abs(obj - prev_obj) / prev_obj < rel_change_tol
+                verbose && println("Relative objective change < $rel_change_tol at iteration $k")
+                break
+            end
+            prev_obj = obj
         end
 
         if stag_window > 0
@@ -546,5 +562,5 @@ function solve(m::STTDFPMTypes; maxiter=1000, verbose=false, stag_window=0, stag
         end
     end
 
-    return x, k, converged
+    return x, k, converged, tracked_residuals
 end

@@ -5,6 +5,7 @@
 # This file is included first by MISTTDFPM.jl
 
 using LinearAlgebra
+using SparseArrays
 using Printf
 using LazySets
 
@@ -16,3 +17,5 @@ using DataFrames, CSV
 using ProgressMeter
 using Statistics
 using Dates
+using Images, TestImages
+using Wavelets

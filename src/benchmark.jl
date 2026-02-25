@@ -58,6 +58,7 @@ struct BenchmarkResult
     mean_step_size::Float64
     error::Bool
     error_msg::String
+    residual_history::Union{Nothing, Vector{Float64}}
 end
 
 # =============================================================================
@@ -74,7 +75,7 @@ Early termination is passed through to `solve()`:
 - Stagnation: residual hasn't improved by `stag_tol` over `stag_window` iterations.
 - Divergence: residual exceeds `div_factor` times the initial residual.
 """
-function run_single(config::SolverConfig, prob::Problem; maxiter=5000, stag_window=50, stag_tol=0.99, div_factor=1e6, timeout=0.0)
+function run_single(config::SolverConfig, prob::Problem; maxiter=5000, stag_window=50, stag_tol=0.99, div_factor=1e6, timeout=0.0, rel_change_tol=0.0, track_residuals=false)
     pname = get_name(prob)
     n = get_dimension(prob)
     try
@@ -86,7 +87,7 @@ function run_single(config::SolverConfig, prob::Problem; maxiter=5000, stag_wind
         reset(solver.it)
         reset(solver.f_evals)
         elapsed = @elapsed begin
-            x, k, converged = solve(solver; maxiter=maxiter, stag_window=stag_window, stag_tol=stag_tol, div_factor=div_factor, timeout=timeout)
+            x, k, converged, res_hist = solve(solver; maxiter=maxiter, stag_window=stag_window, stag_tol=stag_tol, div_factor=div_factor, timeout=timeout, rel_change_tol=rel_change_tol, track_residuals=track_residuals)
         end
 
         final_res = (x !== nothing) ? norm(F(x)) : NaN
@@ -95,9 +96,9 @@ function run_single(config::SolverConfig, prob::Problem; maxiter=5000, stag_wind
         ls_stats = ls_summary(solver.ls_tracker)
 
         return BenchmarkResult(config.name, pname, n, k, converged, final_res, fw_iters, elapsed, n_fevals,
-                               ls_stats.mean_bt, ls_stats.max_bt, ls_stats.mean_step, false, "")
+                               ls_stats.mean_bt, ls_stats.max_bt, ls_stats.mean_step, false, "", res_hist)
     catch e
-        return BenchmarkResult(config.name, pname, n, -1, false, NaN, 0, 0.0, 0, 0.0, 0, 0.0, true, sprint(showerror, e))
+        return BenchmarkResult(config.name, pname, n, -1, false, NaN, 0, 0.0, 0, 0.0, 0, 0.0, true, sprint(showerror, e), nothing)
     end
 end
 
@@ -114,7 +115,7 @@ Run all configurations across all problems at all dimensions.
 
 Returns a DataFrame with one row per (config, problem, dimension) triple.
 """
-function run_benchmark(configs, problems_by_dim; maxiter=5000, show_progress=true, timeout=0.0)
+function run_benchmark(configs, problems_by_dim; maxiter=5000, show_progress=true, timeout=0.0, rel_change_tol=0.0)
     total = sum(length(configs) * length(probs) for (_, probs) in problems_by_dim)
     results = BenchmarkResult[]
     sizehint!(results, total)
@@ -133,7 +134,7 @@ function run_benchmark(configs, problems_by_dim; maxiter=5000, show_progress=tru
 
         for prob in probs
             for config in configs
-                result = run_single(config, prob; maxiter=maxiter, timeout=timeout)
+                result = run_single(config, prob; maxiter=maxiter, timeout=timeout, rel_change_tol=rel_change_tol)
                 push!(results, result)
                 dim_done += 1
 

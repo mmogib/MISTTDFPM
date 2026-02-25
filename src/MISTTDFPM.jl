@@ -96,20 +96,41 @@ Each preset is a NamedTuple of keyword arguments that override the defaults.
 User-supplied kwargs always take precedence over the preset.
 
 Available presets:
-- `:default`      — Best tuned parameters (updated via LHS parameter search)
+- `:default`      — Best tuned parameters (LHS_Mid_F_w_26, universal winner across all scales)
 - `:no_inertia`   — Default with inertia disabled (λ=0)
 - `:paper`        — Original paper defaults (ls_type=:capped, conservative parameters)
 - `:tuned`        — Alias for :default
+- `:v2`           — Previous defaults (v2 params + γ_proj=1.5, before scale-aware search)
+- `:scale_small`  — Best for n ∈ {1000, 5000, 10000} (LHS_Small_F_w_49)
+- `:scale_large`  — Best for n ∈ {75000, 100000, 120000} (LHS_Large_F_w_20)
+- `:cs`           — CS / image restoration with clipped LS (fast CPU)
+- `:cs_constant`  — CS / image restoration with constant LS (fewest iterations)
 """
 const MISTTDFPM_PRESETS = Dict{Symbol,NamedTuple}(
     :default => (;),
     :no_inertia => (; λ=0.0),
     :paper => (; dir_type=:AF, ls_type=:capped, p_choice=:y, η=1.0, ρ=0.5, σ=0.1, κ=1.0, λ=0.9, ξ̄=0.5, α_min=1.0, β_smooth=1.0, η₁_ls=0.001, η₂_ls=0.6, γ_proj=1.0, θ̄=0.4, θ=k->1/(k+2)),
     :tuned => (;),
+    # Previous defaults (v2 + γ_proj=1.5) — before scale-aware LHS search
+    :v2 => (; p_choice=:y, η=0.556751, ρ=0.486187, κ=6.384228, λ=0.050575,
+        α_min=3.588054, β_smooth=0.643268, γ_proj=1.5, ξ̄=0.102923,
+        η₁_ls=0.066551, η₂_ls=0.168707, θ̄=0.15, θ=k->1/7),
+    # Small-scale optimized (LHS_Small_F_w_49, SGM=38.1 on n∈{1k,5k,10k})
+    :scale_small => (; p_choice=:F_w, η=1.413262, ρ=0.514548, κ=0.373254, λ=0.312864,
+        α_min=1.213929, β_smooth=0.740836, γ_proj=1.753502, ξ̄=0.165875,
+        η₁_ls=0.036542, η₂_ls=0.214406),
+    # Large-scale optimized (LHS_Large_F_w_20, SGM=39.1 on n∈{75k,100k,120k})
+    :scale_large => (; p_choice=:F_w, η=1.648214, ρ=0.793871, κ=9.865735, λ=0.488924,
+        α_min=0.558285, β_smooth=0.344243, γ_proj=1.375370, ξ̄=0.362685,
+        η₁_ls=0.061930, η₂_ls=0.476958),
     # STTDFPM's direction + line search inside MISTTDFPM's framework (inertia + inexact projection)
     :sttdfpm_like => (; dir_type=:STT, α_min=1e-10, α_max=1e30, κ=0.2, r=0.1,
         ls_type=:clipped, η=1.0, ρ=0.5, σ=0.01,
         η₁_ls=0.001, η₂_ls=0.6, β_smooth=1.0, γ_proj=1.8, θ̄=0.05, θ=k->0.04),
+    # CS / image restoration — clipped LS (fast CPU, rank 4 iters: 88 iters, 0.97s)
+    :cs => (; p_choice=:F_w_prev, η=0.5, κ=0.5, α_min=0.5),
+    # CS / image restoration — constant LS (fewest iters: 74, but 15.7s CPU due to FW projection)
+    :cs_constant => (; p_choice=:F_w_prev, η=0.5, κ=0.5, α_min=0.5, ls_type=:constant),
 )
 
 """
@@ -117,8 +138,9 @@ const MISTTDFPM_PRESETS = Dict{Symbol,NamedTuple}(
 
 Construct MISTTDFPM solver (Algorithm 1).
 
-Default parameters are the best-tuned values from LHS parameter search.
-Use `preset=:paper` for original conservative paper defaults.
+Default parameters are the best-tuned values from scale-aware LHS parameter search
+(LHS_Mid_F_w_26, universal winner across n=5000..100000). Use `preset=:paper` for
+original conservative paper defaults, or `preset=:v2` for previous defaults.
 
 # Arguments
 - `F`: Nonlinear mapping
@@ -128,26 +150,26 @@ Use `preset=:paper` for original conservative paper defaults.
 - `preset = :default`: Parameter preset. See `MISTTDFPM_PRESETS`.
 - `x0 = nothing`: Initial point (if nothing, uses an_element(C))
 - `ε = 1e-6`: Stopping tolerance
-- `η = 0.556751`: Initial line search step
-- `ρ = 0.486187`: Line search contraction
+- `η = 1.418932`: Initial line search step
+- `ρ = 0.459911`: Line search contraction
 - `σ = 0.1`: Armijo parameter
 - `ψ₁ = 1.0`, `ψ₂ = 1.0`: Line search bounds (`:bounded` mode, legacy)
 - `ls_type = :clipped`: Line search variant (see `LS_TYPES` in linesearch.jl)
-- `η₁_ls = 0.066551`, `η₂_ls = 0.168707`: Clipping bounds (`:clipped`/`:adaptive`)
+- `η₁_ls = 0.085409`, `η₂_ls = 0.881482`: Clipping bounds (`:clipped`/`:adaptive`)
 - `τ_blend = 0.5`: Blending parameter τ ∈ (0,1] (`:blend` mode)
 - `Δ_adaptive = 1.0`: Initial stabilization bound (`:adaptive` mode)
-- `β_smooth = 0.643268`: EMA smoothing factor for γ_k (1.0 = no smoothing, <1 = smoothed)
-- `λ = 0.050575`: Inertial parameter bound
+- `β_smooth = 0.712332`: EMA smoothing factor for γ_k (1.0 = no smoothing, <1 = smoothed)
+- `λ = 0.200025`: Inertial parameter bound
 - `τ = k -> 1/(k+1)^2`: Inertial sequence (ensures Στ_k < ∞)
 - `dir_type = :AF`: Direction variant: `:AF`, `:STT`, `:hybrid_spectral`, `:hybrid_threeterm`, `:AF_reg`
-- `α_min = 3.588054`, `α_max = 10.0`: Spectral bounds (must satisfy α_min > (1+ξ̄)²/4 for AF variants)
-- `κ = 6.384228`: μ_k / v_k denominator parameter
-- `ξ̄ = 0.102923`: ξ_k bound (AF variants only)
-- `p_choice = :y`: p_k selection: `:F_w`, `:F_w_prev`, `:d_prev`, `:y` (AF variants only)
+- `α_min = 0.740454`, `α_max = 10.0`: Spectral bounds (must satisfy α_min > (1+ξ̄)²/4 for AF variants)
+- `κ = 6.967435`: μ_k / v_k denominator parameter
+- `ξ̄ = 0.392972`: ξ_k bound (AF variants only)
+- `p_choice = :F_w`: p_k selection: `:F_w`, `:F_w_prev`, `:d_prev`, `:y` (AF variants only)
 - `r = 0.1`: Regularization s += r·y (`:STT`, `:hybrid_spectral`, `:AF_reg`)
-- `γ_proj = 1.5`: Projection step scaling γ ∈ (0, 2/(2θ̄+1))
-- `θ̄ = 0.15`: Inexact projection bound; must satisfy 0 < θ̄ < 1/2 and γ_proj < 2/(2θ̄+1)
-- `θ = k -> 1/7`: Inexact projection tolerance; must have θ(k) < θ̄ for all k
+- `γ_proj = 1.781509`: Projection step scaling γ ∈ (0, 2/(2θ̄+1))
+- `θ̄ = 0.04`: Inexact projection bound; must satisfy 0 < θ̄ < 1/2 and γ_proj < 2/(2θ̄+1)
+- `θ = k -> 0.036`: Inexact projection tolerance; must have θ(k) < θ̄ for all k
 
 # Examples
 ```julia
@@ -170,29 +192,29 @@ end
 function _MISTTDFPM_inner(F, C;
     x0=nothing,
     ε=1e-6,
-    η=0.556751,
-    ρ=0.486187,
+    η=1.418932,
+    ρ=0.459911,
     σ=0.1,
     ψ₁=1.0,
     ψ₂=1.0,
     ls_type=:clipped,
-    η₁_ls=0.066551,
-    η₂_ls=0.168707,
+    η₁_ls=0.085409,
+    η₂_ls=0.881482,
     τ_blend=0.5,
     Δ_adaptive=1.0,
-    β_smooth=0.643268,
-    λ=0.050575,
+    β_smooth=0.712332,
+    λ=0.200025,
     τ=k -> 1 / (k + 1)^2,
     dir_type=:AF,
-    α_min=3.588054,
+    α_min=0.740454,
     α_max=10.0,
-    κ=6.384228,
-    ξ̄=0.102923,
-    p_choice=:y,
+    κ=6.967435,
+    ξ̄=0.392972,
+    p_choice=:F_w,
     r=0.1,
-    γ_proj=1.5,
-    θ̄=0.15,
-    θ=k -> 1 / 7
+    γ_proj=1.781509,
+    θ̄=0.04,
+    θ=k -> 0.036
 )
     @assert 0 < γ_proj < 2 / (2θ̄ + 1) "γ_proj must satisfy γ < 2/(2θ̄+1) (got γ_proj=$γ_proj, θ̄=$θ̄, bound=$(2/(2θ̄+1)))"
     @assert 0 < θ̄ < 0.5 "θ̄ must be in (0, 1/2)"
@@ -356,11 +378,12 @@ Base.eltype(::Type{<:MISTTDFPM}) = Vector{Float64}
 # =============================================================================
 
 """
-    solve(m::MISTTDFPM; maxiter=1000, verbose=false, stag_window=0, stag_tol=0.99)
+    solve(m::MISTTDFPM; maxiter=1000, verbose=false, stag_window=0, stag_tol=0.99, track_residuals=false)
 
 Run MISTTDFPM until convergence or maximum iterations.
 
-Returns: (x, k, converged) - solution, iteration count, convergence flag
+Returns: (x, k, converged, tracked_residuals) - solution, iteration count,
+convergence flag, and per-iteration residual history (nothing when track_residuals=false).
 
 Note: k=0 means initial point x₀ was returned (possibly already a solution).
       k=1 means one iteration was performed, etc.
@@ -372,18 +395,24 @@ decreased by a factor of `stag_tol` over the last `stag_window` iterations.
 If `div_factor > 0`, the solver terminates early when the residual exceeds
 `div_factor` times the initial residual (divergence detection).
 """
-function solve(m::MISTTDFPM; maxiter=1000, verbose=false, stag_window=0, stag_tol=0.99, div_factor=0.0, timeout=0.0)
+function solve(m::MISTTDFPM; maxiter=1000, verbose=false, stag_window=0, stag_tol=0.99, div_factor=0.0, timeout=0.0, rel_change_tol=0.0, track_residuals=false)
     x = nothing
     k = -1  # Will be 0 after first iterate (x₀)
     residual_history = stag_window > 0 ? Float64[] : nothing
+    tracked_residuals = track_residuals ? Float64[] : nothing
     initial_res = NaN
+    prev_obj = NaN
     t_start = timeout > 0 ? time() : 0.0
 
     for (i, xi) in enumerate(Iterators.take(m, maxiter))
         x = xi
         k = i - 1  # k=0 for x₀, k=1 for x₁, etc.
 
-        res = (stag_window > 0 || div_factor > 0 || verbose) ? norm(m.F(x)) : NaN
+        res = (stag_window > 0 || div_factor > 0 || rel_change_tol > 0 || verbose || track_residuals) ? norm(m.F(x)) : NaN
+
+        if track_residuals
+            push!(tracked_residuals, res)
+        end
 
         if verbose && (k % 100 == 0 || k <= 10)
             println("Iteration $k: ‖F(x)‖ = $res")
@@ -406,6 +435,16 @@ function solve(m::MISTTDFPM; maxiter=1000, verbose=false, stag_window=0, stag_to
                 verbose && println("Diverged at iteration $k: ‖F(x)‖ = $res > $(div_factor) × $initial_res")
                 break
             end
+        end
+
+        # Relative objective change check: |f_k - f_{k-1}| / |f_{k-1}| < tol
+        if rel_change_tol > 0 && !isnan(res)
+            obj = 0.5 * res^2
+            if !isnan(prev_obj) && prev_obj > 0 && abs(obj - prev_obj) / prev_obj < rel_change_tol
+                verbose && println("Relative objective change < $rel_change_tol at iteration $k")
+                break
+            end
+            prev_obj = obj
         end
 
         # Stagnation check
@@ -431,5 +470,5 @@ function solve(m::MISTTDFPM; maxiter=1000, verbose=false, stag_window=0, stag_to
         end
     end
 
-    return x, k, converged
+    return x, k, converged, tracked_residuals
 end

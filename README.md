@@ -1,4 +1,4 @@
-# MISTTDFPM
+# MISTTDFPM — Julia Implementation
 
 Modified Inertial Spectral Three-Term Derivative-Free Projection Method for
 solving nonlinear equations with convex constraints.
@@ -7,328 +7,289 @@ solving nonlinear equations with convex constraints.
 of R^n and F: R^n -> R^n is continuous and monotone.
 
 The method combines inertial extrapolation, a spectral three-term conjugate-gradient-type
-search direction (adapted from Amini-Faramarzi), Armijo-type line search, and feasible
-inexact projection via the Frank-Wolfe (conditional gradient) method.
+search direction (adapted from Amini-Faramarzi), a unified Armijo-type line search framework
+(7 variants from Ibrahim, Alshahrani & Al-Homidan, JOTA 2026), and feasible inexact projection
+via the Frank-Wolfe (conditional gradient) method.
+
+## Prerequisites
+
+- **Julia 1.12+** (developed on 1.12.4)
+- All dependencies are declared in `Project.toml` / `Manifest.toml`
+
+### Install dependencies
+
+```bash
+cd jcode/
+julia --project=. -e 'using Pkg; Pkg.instantiate()'
+```
+
+This installs: LazySets, DataFrames, CSV, ProgressMeter, Plots, BenchmarkProfiles,
+Images, TestImages, Wavelets, XLSX, Colors, BenchmarkTools.
 
 ## Quick Start
 
 ```julia
-# Load from jcode/ directory
+# From jcode/ directory
 include("src/includes.jl")
 
 # Define problem
 F(x) = exp.(x) .- 1.0
-C = Ball2(zeros(5), 1.0)
+C = Ball2(zeros(5), 1.0)    # unit ball in R^5
 
-# Our algorithm
-solver = MISTTDFPM(F, C; preset=:tuned_lhs42)
-x, k, converged = solve(solver; maxiter=1000)
+# Solve with default (tuned) parameters
+solver = MISTTDFPM(F, C)
+x, k, converged = solve(solver; maxiter=1000, verbose=true)
 
-# Reference algorithms (same interface)
-solver = IHZIPM(F, C)
-solver = STTDFPM(F, C)
-solver = ISTTDFPM(F, C)
+# Solve with original paper parameters
+solver = MISTTDFPM(F, C; preset=:paper)
 x, k, converged = solve(solver)
 
+# Reference algorithms (same solve() interface)
+x, k, converged = solve(IHZIPM(F, C))
+x, k, converged = solve(STTDFPM(F, C))
+x, k, converged = solve(ISTTDFPM(F, C))
+
 # Use built-in test problems
-probs = all_problems(100)
-for p in probs
-    s = MISTTDFPM(p.F, p.C; x0=p.x0, preset=:tuned_no_inertia)
+for p in safe_all_problems(1000)
+    s = MISTTDFPM(p.F, p.C; x0=p.x0)
     x, k, conv = solve(s)
     println("$(p.name): k=$k, converged=$conv")
 end
 ```
 
-## Constructors
+## Reproducing Paper Results
 
-### `MISTTDFPM(F, C; preset=:default, kwargs...)`
+All paper experiments can be reproduced from the `jcode/` directory. Scripts use
+**modular ARGS dispatch**: pass subset names to run specific parts, or no args
+to run everything.
 
-Primary constructor. Builds a solver for F(x) = 0 on constraint set C.
+### Step 1: Verify installation
 
-- `F` -- nonlinear mapping F: R^n -> R^n
-- `C` -- constraint set (any LazySets-compatible set)
-- `preset` -- named parameter preset (see [Presets](#presets))
-- `kwargs...` -- any parameter override (see [Parameters](#parameters))
-
-Precedence: defaults < preset < user kwargs.
-
-```julia
-solver = MISTTDFPM(F, C)
-solver = MISTTDFPM(F, C; preset=:tuned_lhs42)
-solver = MISTTDFPM(F, C; preset=:tuned_lhs42, lambda=0.5)
+```bash
+julia --project=. scripts/01_smoke_test.jl
 ```
 
-### `MSTTDFPM(F, C; kwargs...)`
+Runs all 4 algorithms on a few problems. Should complete in under a minute with
+all tests passing.
 
-Non-inertial variant. Equivalent to `MISTTDFPM(F, C; lambda=0.0, kwargs...)`.
-The inertial extrapolation step is disabled (w_k = x_k for all k). All other
-parameters are identical to MISTTDFPM.
+### Step 2: Experiment 1 — Large-scale comparison (Paper Section 5)
 
-```julia
-solver = MSTTDFPM(F, C)
-solver = MSTTDFPM(F, C; preset=:tuned_no_inertia)
+15 problems x 10 starting points x 9 dimensions (1,350 instances).
+Compares MISTTDFPM vs IHZIPM, STTDFPM, ISTTDFPM (exact & inexact).
+
+```bash
+# Full run (all 9 dimensions: 1k, 5k, 10k, 20k, 30k, 50k, 80k, 100k, 120k)
+julia --project=. scripts/50_experiment1.jl
+
+# Or run by tier
+julia --project=. scripts/50_experiment1.jl small        # dims [1k, 5k, 10k]
+julia --project=. scripts/50_experiment1.jl mid          # dims [20k, 30k, 50k]
+julia --project=. scripts/50_experiment1.jl large        # dims [80k, 100k, 120k]
+
+# Generate LaTeX tables and summary (after benchmarks complete)
+julia --project=. scripts/50_experiment1.jl latex summary
 ```
+
+**Output:** `results/experiment1/`
+- `experiment1_raw.csv` — per-instance results
+- `experiment1_matrix.csv` — pivot table for performance profiles
+- `experiment1_tables.tex` — LaTeX tables for the paper
+- `exp1_*.pdf` — performance profile figures
+
+### Step 3: Compressed sensing image recovery (Paper Section 6)
+
+DWT-based scrambled Hadamard compressed sensing with image restoration.
+
+```bash
+# Full run
+julia --project=. scripts/65_compressed_sensing.jl
+
+# Or run by part
+julia --project=. scripts/65_compressed_sensing.jl partA      # scaling (cameraman 64²/128²/256²)
+julia --project=. scripts/65_compressed_sensing.jl partB      # generality (4 images, ratio=0.3 & 0.5)
+julia --project=. scripts/65_compressed_sensing.jl partC      # visual comparison PNGs
+julia --project=. scripts/65_compressed_sensing.jl latex summary
+```
+
+**Output:** `results/compressed_sensing/`
+- `partA_scaling_raw.csv`, `partB_generality_raw.csv` — numerical results
+- `compressed_sensing_tables.tex` — LaTeX tables
+- `visual_*.png` — recovered image comparisons
+
+### Optional: Parameter search & sensitivity analysis
+
+These scripts were used during development to find optimal parameters. The winning
+parameters are already baked into the `:default` preset, so re-running them is
+not required for reproduction.
+
+```bash
+# OAT sensitivity analysis
+julia --project=. scripts/10_sensitivity_analysis.jl
+
+# Scale-aware LHS parameter search (3-phase)
+julia --project=. scripts/20_parameter_search.jl
+
+# CS-specific parameter search
+julia --project=. scripts/25_cs_parameter_search.jl
+```
+
+## Algorithms
+
+### MISTTDFPM (our method — Algorithm 1)
+
+| Step | Operation |
+|------|-----------|
+| 0 | Initialize x_0 in C |
+| 1 | Stop if ‖F(x_k)‖ < ε |
+| 2 | Inertial: w_k = (1 - λ_k) x_k + λ_k w_{k-1} |
+| 3 | Direction: d_k = -θ_k F(w_k) + β_k d_{k-1} + ξ_k p_k |
+| 4 | Line search: find α_k via Armijo condition |
+| 5 | Projection: x_{k+1} = P_C[w_k - ζ_k F(z_k), x_k, θ_k] |
+
+### Reference algorithms
+
+| Algorithm | Description | Projection |
+|-----------|-------------|------------|
+| `IHZIPM` | Improved HZ two-term CG direction | Inexact (Frank-Wolfe) |
+| `STTDFPM` | Spectral three-term, no inertia | Exact (default) or inexact |
+| `ISTTDFPM` | Inertial STTDFPM | Exact (default) or inexact |
+
+All four share the same `solve(solver; maxiter, verbose, timeout, ...)` interface.
 
 ## Presets
 
-Named parameter sets accessed via the `preset` keyword. Stored in `MISTTDFPM_PRESETS`.
+Named parameter sets for `MISTTDFPM(F, C; preset=...)`:
 
-| Preset | Parameters | Description |
-|--------|-----------|-------------|
-| `:default` | (none) | Original paper parameters |
-| `:tuned_no_inertia` | `eta=2.18, rho=0.63, kappa=4.73, lambda=0.0, t_bar=0.21` | Best LHS parameters, inertia disabled |
-| `:tuned_lhs42` | `eta=2.18, rho=0.63, kappa=4.73, lambda=0.59, t_bar=0.21` | Best LHS parameters, with inertia |
-| `:low_inertia` | `lambda=0.3` | Paper defaults with reduced inertia |
+| Preset | Description |
+|--------|-------------|
+| `:default` | Best tuned parameters from LHS search (used in paper) |
+| `:paper` | Original conservative paper parameters |
+| `:no_inertia` | Default with inertia disabled (λ=0) |
+| `:tuned` | Alias for `:default` |
+| `:v2` | Previous defaults (before scale-aware search) |
+| `:scale_small` | Best for n ∈ {1k, 5k, 10k} |
+| `:scale_large` | Best for n ∈ {75k, 100k, 120k} |
+| `:cs` | CS / image restoration — clipped LS |
+| `:cs_constant` | CS / image restoration — constant LS |
 
-User kwargs always override the preset:
+User kwargs always override the preset: `MISTTDFPM(F, C; preset=:paper, λ=0.5)`.
 
-```julia
-# Start from tuned_lhs42 but change lambda
-solver = MISTTDFPM(F, C; preset=:tuned_lhs42, lambda=0.5)
-```
+## Line Search Types
 
-## Parameters
+Seven Armijo-type variants from the unified framework (JOTA 2026), selected via `ls_type`:
 
-Full keyword arguments for `MISTTDFPM(F, C; ...)`:
+| `ls_type` | γ_k formula |
+|-----------|-------------|
+| `:constant` | 1 |
+| `:residual` | ‖F(z_k)‖ |
+| `:normalized` | ‖F(z_k)‖ / (1 + ‖F(z_k)‖) |
+| `:blend` | τ + (1-τ)‖F(z_k)‖ |
+| `:capped` | min(1, ‖F(z_k)‖) |
+| `:clipped` | clamp(‖F(z_k)‖, η₁, η₂)  **(default)** |
+| `:adaptive` | clipped + stabilized initial step |
 
-| Parameter | Default | Type | Description |
-|-----------|---------|------|-------------|
-| `x0` | `an_element(C)` | `Vector{Float64}` | Initial point (must be in C) |
-| `epsilon` | `1e-6` | `Float64` | Stopping tolerance: stop when norm(F(x)) < epsilon |
-| `eta` | `1.0` | `Float64` | Initial line search step size |
-| `rho` | `0.5` | `Float64` | Line search contraction factor, in (0,1) |
-| `sigma` | `0.1` | `Float64` | Armijo parameter |
-| `psi_1` | `1.0` | `Float64` | Line search bound |
-| `psi_2` | `1.0` | `Float64` | Line search bound |
-| `lambda` | `0.9` | `Float64` | Upper bound on inertial parameter lambda_k |
-| `tau` | `k -> 1/(k+1)^2` | `Function` | Inertial sequence (must satisfy sum(tau_k) < inf) |
-| `alpha_min` | `0.1` | `Float64` | Spectral parameter lower bound |
-| `alpha_max` | `10.0` | `Float64` | Spectral parameter upper bound |
-| `kappa` | `1.0` | `Float64` | Parameter for mu_k computation |
-| `t_bar` | `0.5` | `Float64` | Bound on t_k, in (0,1) |
-| `t` | `k -> 0.5 * t_bar` | `Function` | t(k) -> t_k in [0, t_bar) |
-| `theta_bar` | `0.4` | `Float64` | Inexact projection bound, must be < 1/2 |
-| `theta` | `k -> 1/(k+2)` | `Function` | Inexact projection tolerance theta(k) -> theta_k |
+Additionally, EMA history smoothing (`β_smooth < 1`) can be applied to any variant.
 
-Note: In the source code, Unicode names are used (`epsilon` is `\varepsilon`, `eta` is `\eta`,
-`rho` is `\rho`, `sigma` is `\sigma`, `psi_1`/`psi_2` are `\psi_1`/`\psi_2`, `lambda` is `\lambda`,
-`tau` is `\tau`, `alpha_min`/`alpha_max` are `\alpha\_min`/`\alpha\_max`, `kappa` is `\kappa`,
-`t_bar` is `t\bar`, `theta_bar` is `\theta\bar`, `theta` is `\theta`).
+## Key Parameters
 
-Actual keyword names in Julia code:
+| Parameter | Default | Description |
+|-----------|---------|-------------|
+| `ε` | `1e-6` | Stopping tolerance |
+| `η` | `1.419` | Initial line search step |
+| `ρ` | `0.460` | Line search contraction ∈ (0,1) |
+| `σ` | `0.1` | Armijo parameter |
+| `ls_type` | `:clipped` | Line search variant |
+| `η₁_ls` | `0.085` | Clipping lower bound |
+| `η₂_ls` | `0.881` | Clipping upper bound |
+| `β_smooth` | `0.712` | EMA smoothing (1.0 = off) |
+| `λ` | `0.200` | Inertial parameter bound |
+| `α_min` | `0.740` | Spectral parameter lower bound |
+| `α_max` | `10.0` | Spectral parameter upper bound |
+| `κ` | `6.967` | Parameter for μ_k |
+| `ξ̄` | `0.393` | Adaptive parameter bound ∈ (0,1) |
+| `p_choice` | `:F_w` | Direction p_k: `:F_w`, `:F_w_prev`, `:d_prev`, `:y` |
+| `γ_proj` | `1.782` | Projection step scaling |
+| `θ̄` | `0.04` | Inexact projection bound |
 
-```julia
-MISTTDFPM(F, C;
-    x0=nothing, ε=1e-6, η=1.0, ρ=0.5, σ=0.1, ψ₁=1.0, ψ₂=1.0,
-    λ=0.9, τ=k->1/(k+1)^2, α_min=0.1, α_max=10.0,
-    κ=1.0, t̄=0.5, t=nothing, θ̄=0.4, θ=k->1/(k+2)
-)
-```
-
-## Solving
-
-### `solve(m::MISTTDFPM; maxiter=1000, verbose=false, stag_window=0, stag_tol=0.99, div_factor=0.0)`
-
-Run the solver to convergence or until a stopping condition is met.
-
-**Returns:** `(x, k, converged)` -- solution vector, iteration count, convergence flag.
-
-- `k=0` means the initial point x0 was already a solution.
-- `k=N` means N iterations were performed.
-
-**Early termination (disabled by default):**
-
-| Option | Default | Effect |
-|--------|---------|--------|
-| `stag_window` | `0` (off) | Terminate if residual has not decreased by `stag_tol` over the last `stag_window` iterations |
-| `stag_tol` | `0.99` | Stagnation ratio threshold |
-| `div_factor` | `0.0` (off) | Terminate if residual exceeds `div_factor` times the initial residual |
-
-```julia
-x, k, converged = solve(solver; maxiter=5000, verbose=true)
-x, k, converged = solve(solver; maxiter=5000, stag_window=50, div_factor=1e6)
-```
-
-### Iterator Interface
-
-MISTTDFPM implements the Julia iterator protocol. Each iteration yields x_k.
-
-```julia
-for (i, x) in enumerate(Iterators.take(solver, 100))
-    k = i - 1  # k=0 for x0, k=1 for x1, ...
-    println("k=$k, ||F(x)|| = $(norm(F(x)))")
-end
-```
+See `CLAUDE.md` for the full parameter reference.
 
 ## Test Problems
 
-### `Problem` struct
+15 problems used in paper experiments, available via `safe_all_problems(n)`:
+
+| Problem | Constraint |
+|---------|-----------|
+| ExponentialI | Ball, Box |
+| ExponentialIII | Box |
+| SmoothSine | Box |
+| NonsmoothSine | Triangle |
+| ModifiedNonsmoothSine (2 variants) | Triangle |
+| PolynomialI | Box |
+| Logarithmic | Box |
+| NonsmoothLogarithmic | Box |
+| ModifiedTrigI | Box |
+| ARWHEAD | Ball |
+| ENGVAL1 | Ball |
+| PENALTY1 | Ball |
+| DIXON3DQ | Ball |
+
+Compressed sensing problems: `dwt_cs_problem(...)` for DWT-based image recovery.
 
 ```julia
-struct Problem
-    name::String
-    F::Function
-    C::LazySet
-    x0::Vector{Float64}
-    x_star::Union{Vector{Float64}, Nothing}
-end
+safe_all_problems(n)           # 15 problems at dimension n
+all_problems(n)                # all 16 (includes ModifiedTridiagonal-Triangle)
+ball_problems(n)               # ball-constrained subset
+general_constraint_problems(n) # BallBox + BoxLinear constraints (no closed-form projection)
 ```
-
-Accessors: `get_name`, `get_F`, `get_C`, `get_x0`, `get_solution`, `get_dimension`.
-
-### Problem Constructors
-
-Each constructor takes dimension `n` and returns a `Problem`.
-
-| Constructor | F | Constraint | Known solution |
-|------------|---|-----------|----------------|
-| `exponential_ball(n)` | ExponentialI | unit ball | x* = 0 |
-| `exponential_box(n)` | ExponentialI | nonneg. orthant | x* = 0 |
-| `exponential_iii_box(n)` | ExponentialIII | nonneg. orthant | -- |
-| `smooth_sine_box(n)` | SmoothSine | nonneg. orthant | x* = 0 |
-| `nonsmooth_sine_triangle(n)` | NonsmoothSine | triangle | x* = 0 |
-| `modified_nonsmooth_sine_triangle(n)` | ModifiedNonsmoothSine | triangle (lower=-1) | -- |
-| `modified_nonsmooth_sine2_triangle(n)` | ModifiedNonsmoothSine2 | triangle (lower=-1) | -- |
-| `polynomial_i_box(n)` | PolynomialI | nonneg. orthant | -- |
-| `logarithmic_box(n)` | Logarithmic | {x >= -1} | -- |
-| `nonsmooth_logarithmic_box(n)` | NonsmoothLogarithmic | nonneg. orthant | -- |
-| `modified_trig_i_box(n)` | ModifiedTrigI | {x >= -3} | -- |
-| `modified_tridiagonal_triangle(n)` | ModifiedTridiagonal | triangle (beta=1) | -- |
-| `arwhead_ball(n)` | ARWHEADGrad | unit ball | -- |
-| `engval1_ball(n)` | ENGVAL1Grad | unit ball | -- |
-| `penalty1_ball(n)` | PENALTY1Grad | unit ball | -- |
-| `dixon3dq_ball(n)` | DIXON3DQGrad | unit ball | -- |
-
-### Collection Functions
-
-```julia
-all_problems(n)       # All 16 test problems at dimension n
-ball_problems(n)      # 5 ball-constrained problems only (faster)
-```
-
-### Constraint Factories
-
-```julia
-unit_ball(n)                        # {x : ||x|| <= 1}
-scaled_ball(n, radius)              # {x : ||x|| <= radius}
-box_nonnegative(n)                  # {x : x >= 0}  (bounded approximation)
-box_lower_bounded(n, lower)         # {x : x >= lower}  (bounded approximation)
-triangle_set(n; lower=0.0, beta=n)  # {x : x >= lower, sum(x) <= beta}
-```
-
-## Benchmarking
-
-### `SolverConfig`
-
-Named parameter configuration for benchmark runs. Supports any solver via
-the optional `constructor` argument (defaults to `MISTTDFPM`).
-
-```julia
-SolverConfig("default", (;))                        # MISTTDFPM with defaults
-SolverConfig("tuned", (; preset=:tuned_lhs42))      # MISTTDFPM with preset
-SolverConfig("IHZIPM", (;), IHZIPM)                 # IHZIPM with paper defaults
-SolverConfig("STTDFPM", (;), STTDFPM)               # STTDFPM with paper defaults
-```
-
-### `run_benchmark(configs, problems_by_dim; maxiter=5000, show_progress=true)`
-
-Run all configurations across all problems at all dimensions. Returns a DataFrame
-with columns: `config`, `problem`, `dimension`, `iterations`, `converged`,
-`residual`, `fw_iters`, `error`, `error_msg`.
-
-```julia
-configs = [
-    SolverConfig("default", (;)),
-    SolverConfig("tuned", (; eta=2.18, rho=0.63, kappa=4.73, lambda=0.0, t_bar=0.21)),
-]
-dims = [(100, safe_all_problems(100)), (500, safe_all_problems(500))]
-df = run_benchmark(configs, dims)
-```
-
-### `safe_all_problems(n; skip_triangle_above=500)`
-
-Like `all_problems(n)` but skips problems where x0 is not in C and filters out
-HPolyhedron-based (triangle) problems above the given dimension threshold.
-
-### Utilities
-
-- `run_single(config, prob; maxiter, ...)` -- single (config, problem) run
-- `latin_hypercube(N, ranges; seed)` -- LHS sampling for parameter search
-- `shifted_geometric_mean(values; shift)` -- aggregation metric
-- `save_results(df, dir, basename)` -- save DataFrame as CSV
-- `validate_params(kwargs)` -- check parameter feasibility
-- `setup_logging(name)` / `teardown_logging(...)` -- tee logging to file
-
-### Scripts
-
-| Script | Purpose |
-|--------|---------|
-| `scripts/smoke_test.jl` | Quick verification of all algorithms |
-| `scripts/validate_algorithm.jl` | Comprehensive MISTTDFPM validation |
-| `scripts/sensitivity_analysis.jl` | OAT parameter sensitivity sweeps |
-| `scripts/performance_profiles.jl` | Dolan-More profiles (MISTTDFPM configs) |
-| `scripts/parameter_search.jl` | LHS-based parameter search |
-| `scripts/comparison_profiles.jl` | Dolan-More profiles (ours vs references) |
-| `scripts/test_projection.jl` | Test Frank-Wolfe inexact projection |
-
-Run from the `jcode/` directory:
-
-```bash
-julia --project=. scripts/smoke_test.jl
-julia --project=. scripts/comparison_profiles.jl
-```
-
-## Algorithm
-
-Algorithm 1 (MISTTDFPM) from the paper:
-
-| Step | Operation | Source |
-|------|-----------|--------|
-| 0 | Initialize x_{-1} = x_0 in C | `MISTTDFPM.jl` -- `Base.iterate(m)` |
-| 1 | Stop if norm(F(x_k)) < epsilon | `MISTTDFPM.jl` -- `Base.iterate(m, state)` |
-| 2 | Inertial: w_k = x_k + lambda_k (x_k - x_{k-1}) | `direction.jl` -- `inertial_step()` |
-| 3 | Direction: d_k (spectral three-term) | `direction.jl` -- `compute_direction()` |
-| 4 | Line search: find alpha_k via Armijo condition | `linesearch.jl` -- `armijo_linesearch()` |
-| 5 | Projection: x_{k+1} = P_C[w_k - zeta_k F(z_k), x_k, theta_k] | `conditionalGradient.jl` -- `P()` |
 
 ## Project Structure
 
 ```
 jcode/
-├── README.md                          # This file
-├── CLAUDE.md                          # Development documentation
+├── Project.toml / Manifest.toml   # Julia dependencies (locked)
+├── CLAUDE.md                      # Full development documentation
+├── README.md                      # This file
 ├── src/
-│   ├── includes.jl                    # Entry point (load order)
-│   ├── deps.jl                        # Package dependencies
-│   ├── conditionalGradient.jl         # Inexact projection (Frank-Wolfe)
-│   ├── direction.jl                   # Inertial step + spectral direction
-│   ├── linesearch.jl                  # Armijo-type line search
-│   ├── MISTTDFPM.jl                   # Our algorithm (struct, iterator, solve)
-│   ├── exact_projection.jl           # Exact projection (Ball2, Hyperrectangle, fallback)
-│   ├── IHZIPM.jl                      # Reference: improved HZ CG + inexact projection
-│   ├── ISTTDFPM.jl                    # Reference: STTDFPM + ISTTDFPM (exact projection)
-│   ├── problems.jl                    # Test problems (16 problems)
-│   └── benchmark.jl                   # Multi-solver benchmarking utilities
+│   ├── includes.jl                # Entry point (load order)
+│   ├── deps.jl                    # Package dependencies
+│   ├── conditionalGradient.jl     # Inexact projection (Frank-Wolfe)
+│   ├── direction.jl               # Inertial step + spectral direction
+│   ├── linesearch.jl              # Armijo-type line search (7 variants)
+│   ├── MISTTDFPM.jl               # Our algorithm (struct, iterator, solve)
+│   ├── exact_projection.jl        # Exact projection (Ball2, Hyperrectangle, fallback)
+│   ├── IHZIPM.jl                  # Reference: improved HZ CG + inexact projection
+│   ├── ISTTDFPM.jl                # Reference: STTDFPM + ISTTDFPM
+│   ├── problems.jl                # Test problems + constraint sets
+│   └── benchmark.jl               # Multi-solver benchmarking utilities
 ├── scripts/
-│   ├── smoke_test.jl                  # Quick verification of all algorithms
-│   ├── validate_algorithm.jl          # MISTTDFPM validation
-│   ├── sensitivity_analysis.jl        # Parameter sensitivity sweeps
-│   ├── performance_profiles.jl        # Dolan-More profiles (MISTTDFPM configs)
-│   ├── parameter_search.jl            # LHS parameter search
-│   ├── comparison_profiles.jl         # Dolan-More profiles (ours vs references)
-│   └── test_projection.jl             # Projection tests
-├── results/                           # Output from scripts
-└── oldcode/                           # Reference implementations
+│   ├── 01_smoke_test.jl           # Quick verification of all algorithms
+│   ├── 10_sensitivity_analysis.jl # OAT parameter sensitivity sweeps
+│   ├── 15_cs_sensitivity.jl       # CS-specific sensitivity analysis
+│   ├── 20_parameter_search.jl     # Scale-aware LHS parameter search
+│   ├── 25_cs_parameter_search.jl  # CS-specific parameter search
+│   ├── 50_experiment1.jl          # Experiment 1: large-scale comparison (paper)
+│   ├── 55_experiment2_general.jl  # Experiment 2: general constraints
+│   ├── 60_traffic_application.jl  # Traffic assignment application
+│   ├── 65_compressed_sensing.jl   # Compressed sensing image recovery (paper)
+│   └── 70_convergence_history.jl  # Convergence history plots
+├── results/                       # Script output (CSVs, PDFs, PNGs, LaTeX)
+└── oldcode/                       # Retired scripts and reference code
 ```
 
-## Dependencies
+## Scripts Reference
 
-Core (loaded via `src/deps.jl`):
-- LazySets.jl -- convex set operations
-- DataFrames.jl, CSV.jl -- results management
-- ProgressMeter.jl -- progress display
-- LinearAlgebra, Printf, Random, Statistics, Dates (stdlib)
+All scripts support modular ARGS dispatch. Run with no args for full execution,
+or pass subset names for partial runs.
 
-Script-only:
-- Plots.jl -- visualization
-- BenchmarkProfiles.jl -- performance profiles
+| Script | Purpose | ARGS |
+|--------|---------|------|
+| `01_smoke_test.jl` | Verify all algorithms work | — |
+| `10_sensitivity_analysis.jl` | OAT parameter sweeps | `oat`, `joint`, `summary`, `plots` |
+| `15_cs_sensitivity.jl` | CS sensitivity analysis | — |
+| `20_parameter_search.jl` | 3-phase LHS search | `small`, `mid`, `large`, `phase2`, `report` |
+| `25_cs_parameter_search.jl` | CS parameter search | `search`, `report` |
+| `50_experiment1.jl` | Paper Experiment 1 | `small`, `mid`, `large`, `latex`, `summary` |
+| `55_experiment2_general.jl` | General constraints | `small`, `large`, `latex`, `summary` |
+| `60_traffic_application.jl` | Traffic assignment | — |
+| `65_compressed_sensing.jl` | Paper CS experiment | `partA`, `partB`, `partC`, `latex`, `summary` |
+| `70_convergence_history.jl` | Convergence plots | — |

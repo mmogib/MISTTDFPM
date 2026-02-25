@@ -1989,6 +1989,674 @@ traffic_problems() = [traffic_additive(), traffic_nonadditive()]
 
 
 # =============================================================================
+# Parameterized Grid Traffic Network
+# =============================================================================
+#
+# Scalable traffic equilibrium on an m×m grid with directed links (right + down).
+# Same NCP / BPR math as Lo & Chen (2000) but on a configurable network.
+#
+# Decision variable: ν = (f₁,...,f_P, π₁,...,π_W) ∈ R^n₊,  n = W·K + W
+#   f_p  = flow on path p
+#   π_w  = minimum cost for OD pair w
+#
+# NCP reformulation via Fischer-Burmeister:
+#   F_i(ν) = ν_i + G_i(ν) - √(ν_i² + G_i²)
+
+"""
+    _grid_right_link(i, j, m)
+
+Link index for the right-directed edge from node (i,j) to (i,j+1) on an m×m grid.
+Right links are numbered 1 to m(m-1), row-major.
+"""
+@inline _grid_right_link(i, j, m) = (i - 1) * (m - 1) + j
+
+"""
+    _grid_down_link(i, j, m)
+
+Link index for the down-directed edge from node (i,j) to (i+1,j) on an m×m grid.
+Down links are numbered m(m-1)+1 to 2m(m-1), row-major.
+"""
+@inline _grid_down_link(i, j, m) = m * (m - 1) + (i - 1) * m + j
+
+"""
+    grid_traffic_problem(; m=20, W=50, K=10, seed=42)
+
+Generate a traffic equilibrium problem on an m×m grid network.
+
+# Network
+- Nodes: m² (grid positions (i,j) for i,j ∈ 1:m)
+- Links: A = 2m(m-1) directed edges (right + down)
+- BPR cost: t_a = t⁰_a × (1 + 0.15 × (x_a/c_a)⁴)
+  - Free-flow times t⁰ ∈ [5, 20], capacities c ∈ [10, 50]
+
+# OD pairs & paths
+- W origin-destination pairs with r₂>r₁, c₂>c₁ (south-east direction)
+- K distinct monotone (right + down) paths per OD pair
+- Demands d_w ∈ [5, 50]
+
+# Decision variable
+- ν = (f₁,...,f_P, π₁,...,π_W) ∈ R^n₊, where P = W·K, n = P + W
+
+# Returns
+A `Problem` with name "GridTraffic-{m}x{m}-W{W}-K{K}", dimension n = W·K + W,
+constraint C = R^n₊, and no known solution.
+"""
+function grid_traffic_problem(; m::Int=20, W::Int=50, K::Int=10, seed::Int=42)
+    @assert m >= 3 "Grid must be at least 3×3"
+    @assert W >= 1 "Need at least 1 OD pair"
+    @assert K >= 1 "Need at least 1 path per OD pair"
+
+    rng = Random.Xoshiro(seed)
+    A = 2 * m * (m - 1)  # total links
+
+    # ─── Link parameters ───
+    free_flow = 5.0 .+ 15.0 .* rand(rng, A)   # t⁰ ∈ [5, 20]
+    capacity  = 10.0 .+ 40.0 .* rand(rng, A)   # c  ∈ [10, 50]
+
+    # ─── OD pair selection ───
+    # Need pairs (r₁,c₁) → (r₂,c₂) with r₂>r₁, c₂>c₁ and enough
+    # Manhattan distance so that at least 2K monotone paths exist.
+    # Number of monotone paths from (r₁,c₁)→(r₂,c₂) = C(Δr+Δc, Δr).
+    min_paths = 2 * K
+    od_pairs = Vector{NTuple{4,Int}}()
+
+    # Enumerate all valid OD pairs
+    candidates = NTuple{4,Int}[]
+    for r1 in 1:m, c1 in 1:m, r2 in (r1+1):m, c2 in (c1+1):m
+        Δr = r2 - r1
+        Δc = c2 - c1
+        n_paths = binomial(Δr + Δc, Δr)
+        if n_paths >= min_paths
+            push!(candidates, (r1, c1, r2, c2))
+        end
+    end
+    @assert length(candidates) >= W "Grid too small for $W OD pairs with $K paths each (only $(length(candidates)) candidates). Increase m or decrease W/K."
+
+    # Randomly select W distinct OD pairs
+    selected_idx = randperm(rng, length(candidates))[1:W]
+    od_pairs = candidates[selected_idx]
+
+    # ─── Demands ───
+    demands = 5.0 .+ 45.0 .* rand(rng, W)  # d_w ∈ [5, 50]
+
+    # ─── Path generation ───
+    # For each OD pair, generate K distinct monotone paths by shuffling
+    # a sequence of Δr down-moves and Δc right-moves.
+    P = W * K  # total paths
+    od_of_path = Vector{Int}(undef, P)  # which OD pair each path belongs to
+
+    # Build paths and incidence data (COO format for sparse matrix)
+    row_idx = Int[]    # link indices
+    col_idx = Int[]    # path indices
+
+    for (w, (r1, c1, r2, c2)) in enumerate(od_pairs)
+        Δr = r2 - r1
+        Δc = c2 - c1
+        moves = vcat(fill(:down, Δr), fill(:right, Δc))
+        n_moves = Δr + Δc
+
+        path_hashes = Set{UInt64}()
+        paths_found = 0
+        max_attempts = 50 * K  # generous attempt budget
+
+        for _ in 1:max_attempts
+            paths_found >= K && break
+
+            # Shuffle moves
+            shuffle!(rng, moves)
+
+            # Hash the move sequence for dedup
+            h = hash(Tuple(moves))
+            h in path_hashes && continue
+            push!(path_hashes, h)
+
+            paths_found += 1
+            p = (w - 1) * K + paths_found  # global path index
+            od_of_path[p] = w
+
+            # Trace the path and record which links it uses
+            ri, ci = r1, c1
+            for mv in moves
+                if mv === :down
+                    link = _grid_down_link(ri, ci, m)
+                    push!(row_idx, link)
+                    push!(col_idx, p)
+                    ri += 1
+                else  # :right
+                    link = _grid_right_link(ri, ci, m)
+                    push!(row_idx, link)
+                    push!(col_idx, p)
+                    ci += 1
+                end
+            end
+        end
+
+        @assert paths_found == K "Could not find $K distinct paths for OD pair $w: ($r1,$c1)→($r2,$c2). Found $paths_found."
+    end
+
+    # ─── Sparse incidence matrix ───
+    vals = ones(Float64, length(row_idx))
+    δ = sparse(row_idx, col_idx, vals, A, P)   # A links × P paths
+    δT = sparse(δ')                              # P paths × A links
+
+    # ─── Pre-allocate work arrays for F closure ───
+    n = P + W
+
+    # ─── F(ν) closure ───
+    function F_grid_traffic(ν)
+        result = similar(ν)
+        f = @view ν[1:P]
+
+        # Link flows: x_a = Σ_p δ[a,p] * f_p
+        link_flows = δ * f
+
+        # BPR link costs
+        t = similar(link_flows)
+        @inbounds for a in 1:A
+            t[a] = free_flow[a] * (1.0 + 0.15 * (link_flows[a] / capacity[a])^4)
+        end
+
+        # Path costs: μ_p = Σ_a δ[a,p] * t_a
+        μ = δT * t
+
+        # Fischer-Burmeister NCP
+        @inbounds for p in 1:P
+            w = od_of_path[p]
+            Gp = μ[p] - ν[P + w]       # path cost gap
+            result[p] = ν[p] + Gp - sqrt(ν[p]^2 + Gp^2)
+        end
+
+        @inbounds for w in 1:W
+            # Demand conservation: Σ_{p ∈ OD(w)} f_p - d_w
+            flow_sum = 0.0
+            for k in 1:K
+                flow_sum += f[(w - 1) * K + k]
+            end
+            Gw = flow_sum - demands[w]
+            idx = P + w
+            result[idx] = ν[idx] + Gw - sqrt(ν[idx]^2 + Gw^2)
+        end
+
+        return result
+    end
+
+    # ─── Starting point: equal OD split, free-flow cost estimates ───
+    x0 = zeros(n)
+    for w in 1:W
+        for k in 1:K
+            x0[(w - 1) * K + k] = demands[w] / K
+        end
+    end
+
+    # Initialize π_w with minimum free-flow path cost for each OD pair
+    # (same approach as Lo & Chen 2000 — avoids huge FB residuals from π=0)
+    for w in 1:W
+        min_cost = Inf
+        for k in 1:K
+            p = (w - 1) * K + k
+            # Free-flow path cost: μ_p(0) = Σ_a δ[a,p] * t⁰_a
+            cost = dot(δT[p, :], free_flow)
+            min_cost = min(min_cost, cost)
+        end
+        x0[P + w] = min_cost
+    end
+
+    name = "GridTraffic-$(m)x$(m)-W$(W)-K$(K)"
+    return Problem(name, F_grid_traffic, box_nonnegative(n), x0)
+end
+
+
+# =============================================================================
+# Compressed Sensing & Image Restoration (Figueiredo et al. 2007)
+# =============================================================================
+#
+# L1-regularized recovery:  min_x (1/2)||Ax - b||² + τ||x||₁
+#
+# GPSR variable splitting: x = u - v, u ≥ 0, v ≥ 0
+#   → bound-constrained QP: min (1/2)zᵀHz + cᵀz, z ≥ 0
+#   where z = (u; v), H = [AᵀA -AᵀA; -AᵀA AᵀA], c = [τe - Aᵀb; τe + Aᵀb]
+#
+# KKT → min-function NCP:  F(z) = min{z, Hz + c} = 0  (component-wise)
+# F is monotone and Lipschitz (Facchinei & Pang, Lemma 2.2).
+#
+# References:
+#   Figueiredo, Nowak & Wright (2007), IEEE J. Sel. Top. Signal Process.
+#   Ma, Jin, Jian et al. (2023), Numer. Algorithms [R20]
+#   Ibrahim et al. (2020), IEEE Access [R9]
+
+# ─── Helpers ─────────────────────────────────────────────────────────────────
+
+"""
+    _gaussian_kernel(σ; radius=nothing)
+
+Construct a normalized 2D Gaussian kernel with standard deviation `σ`.
+Kernel radius defaults to ceil(3σ) (captures >99% of mass).
+Returns `(kernel, radius)` where `kernel` is a `(2r+1)×(2r+1)` matrix.
+"""
+function _gaussian_kernel(σ::Real; radius::Union{Int,Nothing}=nothing)
+    r = radius === nothing ? ceil(Int, 3σ) : radius
+    sz = 2r + 1
+    kernel = zeros(sz, sz)
+    for j in -r:r, i in -r:r
+        kernel[i+r+1, j+r+1] = exp(-(i^2 + j^2) / (2σ^2))
+    end
+    kernel ./= sum(kernel)
+    return kernel, r
+end
+
+"""
+    _apply_blur(x_vec, imgsize, kernel, krad)
+
+Apply 2D convolution to a vectorized `imgsize×imgsize` image using
+periodic (circular) boundary conditions.
+
+For a symmetric kernel, this is self-adjoint: Aᵀ = A.
+"""
+function _apply_blur(x_vec::AbstractVector, imgsize::Int, kernel::Matrix{Float64}, krad::Int)
+    result = zeros(length(x_vec))
+    @inbounds for col in 1:imgsize, row in 1:imgsize
+        val = 0.0
+        for kj in -krad:krad, ki in -krad:krad
+            # Periodic boundary: wrap around
+            sr = mod1(row + ki, imgsize)
+            sc = mod1(col + kj, imgsize)
+            val += kernel[ki+krad+1, kj+krad+1] * x_vec[(sc-1)*imgsize + sr]
+        end
+        result[(col-1)*imgsize + row] = val
+    end
+    return result
+end
+
+"""
+    _synthetic_test_image(k; seed=42, pattern=:blocks)
+
+Generate a synthetic k×k test image (Float64 matrix in [0,1]) for smoke tests.
+Patterns: `:blocks` (random rectangles), `:smooth` (sum of Gaussians).
+"""
+function _synthetic_test_image(k::Int; seed::Int=42, pattern::Symbol=:blocks)
+    rng = Random.Xoshiro(seed)
+    img = zeros(k, k)
+
+    if pattern === :blocks
+        # Piecewise-constant: random rectangles on a gray background
+        fill!(img, 0.3)
+        for _ in 1:max(3, k ÷ 5)
+            r1, r2 = minmax(rand(rng, 1:k), rand(rng, 1:k))
+            c1, c2 = minmax(rand(rng, 1:k), rand(rng, 1:k))
+            intensity = rand(rng) * 0.7 + 0.15  # [0.15, 0.85]
+            img[r1:r2, c1:c2] .= intensity
+        end
+    elseif pattern === :smooth
+        # Sum of Gaussians with random centers/widths
+        for _ in 1:5
+            cx, cy = rand(rng) * k, rand(rng) * k
+            w = rand(rng) * k / 4 + k / 8
+            amp = rand(rng) * 0.3 + 0.1
+            for j in 1:k, i in 1:k
+                img[i, j] += amp * exp(-((i - cx)^2 + (j - cy)^2) / (2w^2))
+            end
+        end
+        # Normalize to [0, 1]
+        mn, mx = extrema(img)
+        if mx > mn
+            img .= (img .- mn) ./ (mx - mn)
+        end
+    else
+        error("Unknown pattern: $pattern. Use :blocks or :smooth.")
+    end
+
+    return img
+end
+
+# ─── Sparse Signal Recovery ──────────────────────────────────────────────────
+
+"""
+    sparse_signal_problem(; m=256, n=1024, k_sparse=32, seed=42)
+
+Compressed sensing: recover a k-sparse signal of length n from m (≪ n)
+noisy measurements via L1-regularized least squares (GPSR formulation).
+
+Decision variable: z = (u; v) ∈ R₊^{2n}, where x = u - v.
+F(z) = min{z, Hz + c} = 0 (component-wise min-function NCP).
+
+Returns a `Problem` with dimension 2n and constraint C = R₊^{2n}.
+"""
+function sparse_signal_problem(; m::Int=256, n::Int=1024, k_sparse::Int=32, seed::Int=42)
+    @assert m < n "Need m < n for compressed sensing"
+    @assert k_sparse <= m "Sparsity k must be ≤ m for identifiability"
+
+    rng = Random.Xoshiro(seed)
+
+    # Ground truth: k-sparse signal
+    x_true = zeros(n)
+    nonzero_idx = randperm(rng, n)[1:k_sparse]
+    x_true[nonzero_idx] = randn(rng, k_sparse)
+
+    # Measurement matrix (column-normalized for conditioning) and noisy observation
+    A = randn(rng, m, n)
+    for j in 1:n
+        A[:, j] ./= norm(@view A[:, j])
+    end
+    noise = 0.1 .* randn(rng, m)
+    b = A * x_true + noise
+
+    # GPSR constants (matrix-free: store A, not AᵀA)
+    Atb = A' * b
+    τ = 0.01 * norm(Atb, Inf)
+    c_u = τ .- Atb       # τe - Aᵀb
+    c_v = τ .+ Atb       # τe + Aᵀb
+
+    # F(z) = min{z, Hz + c}, computed matrix-free via Aᵀ(A·d)
+    function F_sparse(z)
+        u = @view z[1:n]
+        v = @view z[n+1:2n]
+        d = u - v
+        Ad = A * d
+        AtAd = A' * Ad              # AᵀA·d in O(mn)
+        grad_u =  AtAd .+ c_u      # (Hz+c) for u-block
+        grad_v = .-AtAd .+ c_v     # (Hz+c) for v-block
+        return min.(z, vcat(grad_u, grad_v))
+    end
+
+    # Starting point: z₀ = (max(Aᵀb, 0); max(-Aᵀb, 0))
+    z0 = vcat(max.(Atb, 0.0), max.(.-Atb, 0.0))
+    dim = 2 * n
+
+    Problem("SparseSig-m$(m)-n$(n)-k$(k_sparse)", F_sparse, box_nonnegative(dim), z0)
+end
+
+"""
+    sparse_signal_problems()
+
+Return sparse signal recovery problems at standard sizes from R20
+(Ma et al., Numer. Algorithms 2023): (m,n,k) = (256i, 1024i, 32i) for i=1..4.
+"""
+function sparse_signal_problems()
+    sizes = [(256, 1024, 32), (512, 2048, 64), (768, 3072, 96), (1024, 4096, 128)]
+    [sparse_signal_problem(; m=m, n=n, k_sparse=k, seed=42) for (m, n, k) in sizes]
+end
+
+# ─── Image Restoration ───────────────────────────────────────────────────────
+
+"""
+    image_restoration_problem(x_true::Matrix{Float64};
+        blur_sigma=3.0, bsnr=40.0, τ_factor=0.001, seed=42)
+
+Image restoration via L1-regularized deblurring (GPSR formulation).
+
+Applies Gaussian blur (σ=`blur_sigma`, 9×9 kernel, periodic BC) and adds
+Gaussian noise calibrated to the target BSNR (blurred signal-to-noise ratio
+in dB). Standard levels: BSNR = 40 (low noise), 30 (medium), 20 (high).
+
+`x_true` must be a square Float64 matrix with values in [0, 1].
+
+Decision variable: z = (u; v) ∈ R₊^{2n}, where n = k² (image pixels).
+F(z) = min{z, Hz + c} = 0 (component-wise min-function NCP).
+
+Returns a `Problem` with dimension 2n and constraint C = R₊^{2n}.
+"""
+function image_restoration_problem(x_true::Matrix{Float64};
+        blur_sigma::Real=3.0, bsnr::Real=40.0, τ_factor::Real=0.001, seed::Int=42)
+    k = size(x_true, 1)
+    @assert size(x_true) == (k, k) "Image must be square (got $(size(x_true)))"
+    rng = Random.Xoshiro(seed)
+    n = k * k
+
+    # Gaussian blur kernel (truncated at 3σ, capped to reasonable radius)
+    kernel, krad = _gaussian_kernel(blur_sigma)
+
+    # Blur the clean image: Ax*
+    x_vec = vec(x_true)
+    Ax = _apply_blur(x_vec, k, kernel, krad)
+
+    # Compute noise σ from BSNR: BSNR = 10·log₁₀(Var(Ax) / σ²_noise)
+    Ax_var = var(Ax)
+    noise_sigma = sqrt(Ax_var / 10^(bsnr / 10))
+
+    # Noisy blurred observation
+    b = Ax .+ noise_sigma .* randn(rng, n)
+
+    # Aᵀb = A·b (Aᵀ = A for symmetric kernel + periodic BC)
+    Atb = _apply_blur(b, k, kernel, krad)
+    τ = τ_factor * norm(Atb, Inf)
+    c_u = τ .- Atb
+    c_v = τ .+ Atb
+
+    # F(z) = min{z, Hz + c}, where AᵀA·d = A(A(d)) via stencil convolution
+    function F_image(z)
+        u = @view z[1:n]
+        v = @view z[n+1:2n]
+        d = u - v
+        Ad = _apply_blur(d, k, kernel, krad)
+        AtAd = _apply_blur(Ad, k, kernel, krad)    # AᵀA·d = A(A(d))
+        grad_u =  AtAd .+ c_u
+        grad_v = .-AtAd .+ c_v
+        return min.(z, vcat(grad_u, grad_v))
+    end
+
+    # Starting point: z₀ = (max(Aᵀb, 0); max(-Aᵀb, 0))
+    z0 = vcat(max.(Atb, 0.0), max.(.-Atb, 0.0))
+    dim = 2 * n
+
+    Problem("ImageRestore-$(k)x$(k)-BSNR$(Int(bsnr))", F_image, box_nonnegative(dim), z0)
+end
+
+"""
+    image_restoration_problem(; imgsize=64, blur_sigma=3.0, bsnr=40.0,
+        τ_factor=0.001, seed=42, pattern=:blocks)
+
+Convenience method using a synthetic test image. For smoke tests and quick
+verification without external image dependencies.
+"""
+function image_restoration_problem(; imgsize::Int=64, blur_sigma::Real=3.0,
+        bsnr::Real=40.0, τ_factor::Real=0.001, seed::Int=42, pattern::Symbol=:blocks)
+    x_true = _synthetic_test_image(imgsize; seed=seed, pattern=pattern)
+    image_restoration_problem(x_true; blur_sigma=blur_sigma, bsnr=bsnr,
+        τ_factor=τ_factor, seed=seed)
+end
+
+# ─── Scrambled Hadamard Compressed Sensing ────────────────────────────────────
+#
+# Image CS with scrambled Hadamard measurements and wavelet-domain sparsity.
+#
+# Measurements: b = R·H·D·x* + η  (spatial domain, scrambled Hadamard)
+# Sparsity:     c = W·x*            (wavelet coefficients are sparse)
+# Effective A:  A_eff = R·H·D·W^T   (maps wavelet coefficients → measurements)
+#
+# D = random ±1 diagonal, H = Walsh-Hadamard transform, R = row selection.
+# Key property: A_eff^T A_eff has eigenvalues in {0,1} (unitary conjugation
+# of the projection R^T R), so the NCP matrix H is well-conditioned.
+# O(n log n) per F-evaluation via fast WHT + DWT/IDWT.
+#
+# References:
+#   Ailon & Chazelle (2006), STOC  [scrambled Hadamard]
+#   Xiao, Wang & Hu (2011), Nonlinear Analysis
+#   Figueiredo, Nowak & Wright (2007), IEEE J. Sel. Top. Signal Process.
+
+"""
+    _dwt_forward(x_vec, imgsize, wt, L)
+
+Apply 2D DWT to a vectorized `imgsize×imgsize` image.
+Returns the DWT coefficient vector (same length as input).
+"""
+function _dwt_forward(x_vec::AbstractVector, imgsize::Int, wt, L::Int)
+    img = reshape(x_vec, imgsize, imgsize)
+    coeffs = dwt(img, wt, L)
+    return vec(coeffs)
+end
+
+"""
+    _dwt_inverse(coeffs_vec, imgsize, wt, L)
+
+Apply 2D inverse DWT to a coefficient vector.
+Returns the reconstructed image as a vector.
+"""
+function _dwt_inverse(coeffs_vec::AbstractVector, imgsize::Int, wt, L::Int)
+    coeffs = reshape(coeffs_vec, imgsize, imgsize)
+    img = idwt(coeffs, wt, L)
+    return vec(img)
+end
+
+"""
+    _fwht!(x::Vector{Float64})
+
+In-place normalized Walsh-Hadamard Transform.  O(n log n).
+Requires `length(x)` to be a power of 2.
+The normalized WHT is self-inverse: applying `_fwht!` twice returns the
+original vector (up to floating-point rounding).
+"""
+function _fwht!(x::Vector{Float64})
+    n = length(x)
+    h = 1
+    while h < n
+        @inbounds for i in 1:2h:n
+            for j in 0:(h-1)
+                a = x[i+j]
+                b = x[i+j+h]
+                x[i+j]   = a + b
+                x[i+j+h] = a - b
+            end
+        end
+        h <<= 1
+    end
+    x ./= sqrt(n)
+    return x
+end
+
+"""Non-mutating Walsh-Hadamard Transform."""
+_fwht(x::AbstractVector) = _fwht!(Vector{Float64}(x))
+
+"""
+    dwt_cs_problem(x_true::Matrix{Float64}; ratio=0.5, noise_sigma=0.01,
+        τ_factor=0.001, wt=wavelet(WT.db4), L=nothing, seed=42)
+
+Compressed sensing image recovery using scrambled Hadamard measurements
+with wavelet-domain sparsity.
+
+**Measurement model:** `b = R·H·D·vec(x*) + η`, where `D` is a random ±1
+diagonal, `H` is the Walsh-Hadamard transform, and `R` selects `m` of `n`
+measurements (`m = round(ratio * n)`).
+
+**Sparsity:** Natural images are sparse in the wavelet domain.  The NCP is
+formulated in the wavelet coefficient domain: the decision variable
+`z = (u; v) ∈ R₊^{2n}` represents wavelet coefficients `c = u - v`.
+The effective measurement operator is `A = R·H·D·W^T` (wavelet coefficients
+→ subsampled scrambled Hadamard measurements).
+
+`A^T A = W·D·H·R^T R·H·D·W^T` has eigenvalues in {0,1} and is computed
+matrix-free in O(n log n) via DWT/IDWT + fast WHT.
+
+After solving, the image is reconstructed via `x̂ = W^{-1} ĉ`.
+
+Returns a `Problem` with dimension 2n and constraint C = R₊^{2n}.
+"""
+function dwt_cs_problem(x_true::Matrix{Float64}; ratio::Real=0.5,
+        noise_sigma::Real=0.01, τ_factor::Real=0.001,
+        wt=wavelet(WT.db4), L::Union{Int,Nothing}=nothing, seed::Int=42)
+    k = size(x_true, 1)
+    @assert size(x_true) == (k, k) "Image must be square (got $(size(x_true)))"
+    @assert ispow2(k) "Image size must be a power of 2 (got $k)"
+    rng = Random.Xoshiro(seed)
+    n = k * k
+
+    # DWT decomposition level: default = max level for this size
+    dwt_L = L === nothing ? maxtransformlevels(k) : L
+
+    # Random ±1 signs for scrambling (D matrix diagonal)
+    signs = 2.0 .* Float64.(rand(rng, n) .> 0.5) .- 1.0
+
+    # Select m random measurement indices (subsampling R in Hadamard domain)
+    m = round(Int, ratio * n)
+    indices = sort(randperm(rng, n)[1:m])
+    mask = zeros(n)
+    mask[indices] .= 1.0
+
+    # Ground-truth wavelet coefficients
+    c_true = _dwt_forward(vec(x_true), k, wt, dwt_L)
+
+    # Measurements: b = R·H·D·W^T·c_true + noise
+    x_spatial = _dwt_inverse(c_true, k, wt, dwt_L)  # W^T c = spatial image
+    x_spatial .*= signs                                # D
+    _fwht!(x_spatial)                                  # H
+    b = x_spatial[indices] .+ noise_sigma .* randn(rng, m)  # R + noise
+
+    # A^T b = W·D·H·R^T·b
+    Rt_b = zeros(n)
+    Rt_b[indices] = b
+    _fwht!(Rt_b)          # H · R^T b
+    Rt_b .*= signs        # D · H · R^T b
+    Atb = _dwt_forward(Rt_b, k, wt, dwt_L)  # W · D · H · R^T b
+
+    τ = τ_factor * norm(Atb, Inf)
+    c_u = τ .- Atb
+    c_v = τ .+ Atb
+
+    # F(z) = min{z, Hz + c}
+    # A^T A d = W·D·H·R^T R·H·D·W^T·d   [O(n log n) via fast WHT + DWT/IDWT]
+    function F_cs(z)
+        u = @view z[1:n]
+        v = @view z[n+1:2n]
+        d = u .- v
+        # W^T d  (IDWT: wavelet coefficients → spatial)
+        s = _dwt_inverse(d, k, wt, dwt_L)
+        s .*= signs      # D
+        _fwht!(s)         # H
+        s .*= mask        # R^T R
+        _fwht!(s)         # H  (self-inverse)
+        s .*= signs       # D
+        # W s  (DWT: spatial → wavelet coefficients)
+        AtAd = _dwt_forward(s, k, wt, dwt_L)
+        grad_u =  AtAd .+ c_u
+        grad_v = .-AtAd .+ c_v
+        return min.(z, vcat(grad_u, grad_v))
+    end
+
+    # Starting point: z₀ = (max(A^T b, 0); max(-A^T b, 0))
+    z0 = vcat(max.(Atb, 0.0), max.(.-Atb, 0.0))
+    dim = 2 * n
+
+    Problem("CS-$(k)x$(k)-r$(Int(round(ratio*100)))", F_cs, box_nonnegative(dim), z0)
+end
+
+"""
+    dwt_cs_problem(; imgsize=64, ratio=0.5, noise_sigma=0.01,
+        τ_factor=0.001, wt=wavelet(WT.db4), L=nothing, seed=42, pattern=:blocks)
+
+Convenience constructor using a synthetic test image.
+"""
+function dwt_cs_problem(; imgsize::Int=64, ratio::Real=0.5,
+        noise_sigma::Real=0.01, τ_factor::Real=0.001,
+        wt=wavelet(WT.db4), L::Union{Int,Nothing}=nothing,
+        seed::Int=42, pattern::Symbol=:blocks)
+    x_true = _synthetic_test_image(imgsize; seed=seed, pattern=pattern)
+    dwt_cs_problem(x_true; ratio=ratio, noise_sigma=noise_sigma,
+        τ_factor=τ_factor, wt=wt, L=L, seed=seed)
+end
+
+"""
+    dwt_cs_problems(; imgsize=128, images=["cameraman", "mandrill", "peppers", "house"])
+
+Return standard CS problems for parameter search at `imgsize×imgsize`, ratio=0.5.
+Uses scrambled Hadamard measurements with wavelet-domain sparsity.
+Use fewer images (e.g. `["cameraman", "mandrill"]`) for faster search.
+"""
+function dwt_cs_problems(; imgsize::Int=128, images::Vector{String}=["cameraman", "mandrill", "peppers", "house"])
+    names = images
+    problems = Problem[]
+    for imgname in names
+        img = testimage(imgname)
+        img_gray = Gray.(img)
+        img_resized = imresize(img_gray, (imgsize, imgsize))
+        x_true = Float64.(img_resized)
+        prob = dwt_cs_problem(x_true; ratio=0.5, seed=42)
+        # Override name to include image name
+        push!(problems, Problem("CS-$(imgname)-$(imgsize)x$(imgsize)-r50",
+            prob.F, prob.C, prob.x0, prob.x_star))
+    end
+    return problems
+end
+
+# =============================================================================
 # Starting Points
 # =============================================================================
 
@@ -2024,21 +2692,29 @@ Starting points (inspired by the ISTTDFPM reference paper):
 3. Linear  `(1/n, 2/n, …, 1)` — structured, increasing
 4–k. Random `randn` — seeded for reproducibility
 """
-function starting_points(n; k=5, seed=42)
+function starting_points(n; k=10, seed=42)
     points = Tuple{String, Vector{Float64}}[]
 
-    # Deterministic: constant, harmonic, linear
-    push!(points, ("sp1_const", 0.5 * ones(n)))
-    push!(points, ("sp2_harmonic", [1.0 / i for i in 1:n]))
-    push!(points, ("sp3_linear", [i / n for i in 1:n]))
+    # 8 deterministic starting points (diverse magnitudes and directions)
+    # Constant-magnitude family (vary magnitude for box/triangle constraints)
+    push!(points, ("sp01_const01",     0.1 * ones(n)))                      # near origin
+    push!(points, ("sp02_const05",     0.5 * ones(n)))                      # moderate
+    push!(points, ("sp03_const1",      1.0 * ones(n)))                      # unit
+    push!(points, ("sp04_const2",      2.0 * ones(n)))                      # far from origin
+    # Structured-direction family (vary direction for ball constraints)
+    push!(points, ("sp05_harmonic",    [1.0 / i for i in 1:n]))             # 1/i decay
+    push!(points, ("sp06_linear",      [Float64(i) / n for i in 1:n]))      # i/n growth
+    push!(points, ("sp07_inv_sqrt",    [1.0 / sqrt(i) for i in 1:n]))       # 1/√i slow decay
+    push!(points, ("sp08_alternating", [(-1.0)^(i+1) for i in 1:n]))        # ±1 oscillation
 
-    # Random starting points
+    # Random starting points (fill remaining slots)
     rng = Random.Xoshiro(seed)
-    for j in 1:(k - 3)
-        push!(points, ("sp$(3+j)_rand", randn(rng, n)))
+    n_rand = max(0, k - 8)
+    for j in 1:n_rand
+        push!(points, ("sp$(lpad(8+j, 2, '0'))_rand", randn(rng, n)))
     end
 
-    return points
+    return points[1:min(k, length(points))]
 end
 
 """
